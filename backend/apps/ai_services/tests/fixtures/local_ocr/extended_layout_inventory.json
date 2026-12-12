@@ -1,0 +1,127 @@
+{
+  "A": {
+    "layout_id": "A",
+    "description": "Two-column reading order with relocated inline fields.",
+    "pdf": "extended_layout_A.pdf",
+    "pages": 2,
+    "synthetic_marking": "SYNTHETIC TEST DOCUMENT - NOT OFFICIAL",
+    "ground_truth": {
+      "deceased_name": "Amina Synthetic Boreh",
+      "deceased_first_name": "Amina",
+      "deceased_middle_name": "Synthetic",
+      "deceased_last_name": "Boreh",
+      "date_of_birth": "21 June 1982",
+      "date_of_death": "03 November 2026",
+      "gender": "FEMALE",
+      "age_at_death": "44",
+      "place_of_death": "Lungi",
+      "place_of_death_components": {
+        "country_state": "Sierra Leone",
+        "region": "Northern Province",
+        "district": "Bombali",
+        "city": "Lungi"
+      },
+      "entry_number": "640127",
+      "entry_date": "18 November 2026",
+      "certificate_reference_number": "AX-2026-0001",
+      "issue_date": "19 November 2026",
+      "issuing_authority": "Civil Registry Test Office - Northern District"
+    },
+    "omitted": [],
+    "ambiguous": []
+  },
+  "B": {
+    "layout_id": "B",
+    "description": "Alternative naming conventions and compact single-column labels.",
+    "pdf": "extended_layout_B.pdf",
+    "pages": 1,
+    "synthetic_marking": "SYNTHETIC TEST DOCUMENT - NOT OFFICIAL",
+    "ground_truth": {
+      "deceased_name": "Brima Synthetic Conteh",
+      "deceased_first_name": "Brima",
+      "deceased_middle_name": "Synthetic",
+      "deceased_last_name": "Conteh",
+      "date_of_birth": "12 May 1975",
+      "date_of_death": "07 November 2026",
+      "gender": "MALE",
+      "age_at_death": "51",
+      "place_of_death": "Makeni",
+      "certificate_reference_number": "771903",
+      "issuing_authority": null
+    },
+    "omitted": [
+      "entry_number",
+      "entry_date",
+      "issue_date",
+      "issuing_authority"
+    ],
+    "ambiguous": [
+      "age_at_death"
+    ]
+  },
+  "C": {
+    "layout_id": "C",
+    "description": "Sectioned geography and authority placement in a split two-page layout.",
+    "pdf": "extended_layout_C.pdf",
+    "pages": 2,
+    "synthetic_marking": "SYNTHETIC TEST DOCUMENT - NOT OFFICIAL",
+    "ground_truth": {
+      "deceased_name": "Mariama Test Kallon",
+      "deceased_first_name": "Mariama",
+      "deceased_middle_name": "Test",
+      "deceased_last_name": "Kallon",
+      "date_of_birth": "03 March 1967",
+      "date_of_death": "25 November 2026",
+      "gender": "FEMALE",
+      "age_at_death": "59",
+      "place_of_death": "Kenema",
+      "place_of_death_components": {
+        "country_state": "Sierra Leone",
+        "region": "Eastern Province",
+        "district": "Kenema",
+        "city": "Kenema"
+      },
+      "issue_date": "28 November 2026",
+      "issuing_authority": "Office of Vital Records - Kenema Civil Registry",
+      "certificate_reference_number": "C-442208"
+    },
+    "omitted": [
+      "entry_number",
+      "entry_date"
+    ],
+    "ambiguous": []
+  },
+  "D": {
+    "layout_id": "D",
+    "description": "Missing fields, ambiguous text, and alternate certificate numbering.",
+    "pdf": "extended_layout_D.pdf",
+    "pages": 1,
+    "synthetic_marking": "SYNTHETIC TEST DOCUMENT - NOT OFFICIAL",
+    "ground_truth": {
+      "deceased_name": "Hassan Synthetic Turay",
+      "deceased_first_name": "Hassan",
+      "deceased_middle_name": "Synthetic",
+      "deceased_last_name": "Turay",
+      "date_of_birth": null,
+      "date_of_death": "30 November 2026",
+      "gender": null,
+      "age_at_death": "35",
+      "place_of_death": "Bo Town",
+      "certificate_reference_number": "009934",
+      "issuing_authority": null
+    },
+    "omitted": [
+      "date_of_birth",
+      "gender",
+      "entry_number",
+      "entry_date",
+      "issue_date"
+    ],
+    "ambiguous": [
+      "age_at_death",
+      "date_of_birth",
+      "gender",
+      "issuing_authority"
+    ]
+  }
+}

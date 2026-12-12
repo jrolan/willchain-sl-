@@ -1,0 +1,33 @@
+{
+  "layout_id": "D",
+  "description": "Missing fields, ambiguous text, and alternate certificate numbering.",
+  "pdf": "extended_layout_D.pdf",
+  "pages": 1,
+  "synthetic_marking": "SYNTHETIC TEST DOCUMENT - NOT OFFICIAL",
+  "ground_truth": {
+    "deceased_name": "Hassan Synthetic Turay",
+    "deceased_first_name": "Hassan",
+    "deceased_middle_name": "Synthetic",
+    "deceased_last_name": "Turay",
+    "date_of_birth": null,
+    "date_of_death": "30 November 2026",
+    "gender": null,
+    "age_at_death": "35",
+    "place_of_death": "Bo Town",
+    "certificate_reference_number": "009934",
+    "issuing_authority": null
+  },
+  "omitted": [
+    "date_of_birth",
+    "gender",
+    "entry_number",
+    "entry_date",
+    "issue_date"
+  ],
+  "ambiguous": [
+    "age_at_death",
+    "date_of_birth",
+    "gender",
+    "issuing_authority"
+  ]
+}

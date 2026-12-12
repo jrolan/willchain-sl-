@@ -10,6 +10,8 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/5.2/ref/settings/
 """
 
+import json
+import os
 import sys
 from datetime import timedelta
 from pathlib import Path
@@ -52,6 +54,8 @@ INSTALLED_APPS = [
     'apps.documents',
     'apps.verification',
     'apps.integrity',
+    'apps.workflow',
+    'apps.ai_services',
 ]
 
 MIDDLEWARE = [
@@ -99,8 +103,17 @@ DATABASES = {
     }
 }
 
-# During automated test runs, default to SQLite in-memory for speed and test isolation
-if 'test' in sys.argv or any('pytest' in arg for arg in sys.argv) or 'pytest' in sys.modules:
+# During automated test runs, default to SQLite in-memory unless PostgreSQL
+# integration tests are explicitly requested.
+IS_TEST_RUN = (
+    'test' in sys.argv
+    or any('pytest' in arg for arg in sys.argv)
+    or 'pytest' in sys.modules
+)
+if (
+    (IS_TEST_RUN and not env.bool('USE_POSTGRES_TEST_DATABASE', default=False))
+    or env.bool('USE_SQLITE', default=False)
+):
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.sqlite3',
@@ -163,6 +176,57 @@ INTEGRITY_ENCRYPTION_KEY = env('INTEGRITY_ENCRYPTION_KEY', default='')
 if INTEGRITY_CONFIRMATIONS < 1:
     raise ImproperlyConfigured('INTEGRITY_CONFIRMATIONS must be at least 1.')
 
+WORKFLOW_NETWORK_NAME = env('WORKFLOW_NETWORK_NAME', default='hardhat-local')
+WORKFLOW_CHAIN_ID = env.int('WORKFLOW_CHAIN_ID', default=INTEGRITY_CHAIN_ID)
+WORKFLOW_RPC_URL = env('WORKFLOW_RPC_URL', default=INTEGRITY_RPC_URL)
+WORKFLOW_RPC_TIMEOUT = max(1, env.int('WORKFLOW_RPC_TIMEOUT', default=INTEGRITY_RPC_TIMEOUT))
+WORKFLOW_CONFIRMATIONS = env.int('WORKFLOW_CONFIRMATIONS', default=1)
+WORKFLOW_CONTRACT_ADDRESS = env('WORKFLOW_CONTRACT_ADDRESS', default='')
+WORKFLOW_RELAYER_PRIVATE_KEY = env('WORKFLOW_RELAYER_PRIVATE_KEY', default='')
+WORKFLOW_ADMIN_PRIVATE_KEY = env('WORKFLOW_ADMIN_PRIVATE_KEY', default='')
+WORKFLOW_TRANSACTION_ENCRYPTION_KEY = env('WORKFLOW_TRANSACTION_ENCRYPTION_KEY', default='')
+
+if WORKFLOW_CONFIRMATIONS < 1:
+    raise ImproperlyConfigured('WORKFLOW_CONFIRMATIONS must be at least 1.')
+if (
+    WORKFLOW_RELAYER_PRIVATE_KEY
+    and WORKFLOW_ADMIN_PRIVATE_KEY
+    and WORKFLOW_RELAYER_PRIVATE_KEY == WORKFLOW_ADMIN_PRIVATE_KEY
+):
+    raise ImproperlyConfigured('Workflow relayer and administrator keys must be different.')
+if WORKFLOW_RELAYER_PRIVATE_KEY and WORKFLOW_RELAYER_PRIVATE_KEY == INTEGRITY_SIGNER_PRIVATE_KEY:
+    raise ImproperlyConfigured('Workflow relayer and integrity signer keys must be different.')
+if WORKFLOW_ADMIN_PRIVATE_KEY and WORKFLOW_ADMIN_PRIVATE_KEY == INTEGRITY_SIGNER_PRIVATE_KEY:
+    raise ImproperlyConfigured('Workflow administrator and integrity signer keys must be different.')
+
+# Module 7: AI Document Intelligence / OCR Settings
+AI_OCR_PROVIDER = env('AI_OCR_PROVIDER', default='disabled')
+try:
+    LOCAL_OCR_FIELD_LABEL_SYNONYMS = json.loads(
+        env('LOCAL_OCR_FIELD_LABEL_SYNONYMS', default='{}'),
+    )
+except json.JSONDecodeError as exc:
+    raise ImproperlyConfigured('LOCAL_OCR_FIELD_LABEL_SYNONYMS must contain a JSON object.') from exc
+if not isinstance(LOCAL_OCR_FIELD_LABEL_SYNONYMS, dict):
+    raise ImproperlyConfigured('LOCAL_OCR_FIELD_LABEL_SYNONYMS must contain a JSON object.')
+if AI_OCR_PROVIDER.strip().lower() == 'local':
+    os.environ['PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT'] = '0'
+AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT = env('AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT', default='')
+AZURE_DOCUMENT_INTELLIGENCE_KEY = env('AZURE_DOCUMENT_INTELLIGENCE_KEY', default='')
+AZURE_DOCUMENT_INTELLIGENCE_MODEL_ID = env('AZURE_DOCUMENT_INTELLIGENCE_MODEL_ID', default='prebuilt-layout')
+AZURE_DOCUMENT_INTELLIGENCE_API_VERSION = env('AZURE_DOCUMENT_INTELLIGENCE_API_VERSION', default='2024-11-30')
+AZURE_DOCUMENT_INTELLIGENCE_TIMEOUT = env.int('AZURE_DOCUMENT_INTELLIGENCE_TIMEOUT', default=30)
+AZURE_DOCUMENT_INTELLIGENCE_MAX_RETRIES = env.int('AZURE_DOCUMENT_INTELLIGENCE_MAX_RETRIES', default=3)
+AZURE_DOCUMENT_INTELLIGENCE_CONFIDENCE_THRESHOLD = env.float('AZURE_DOCUMENT_INTELLIGENCE_CONFIDENCE_THRESHOLD', default=0.7)
+LOCAL_OCR_DETECTION_MODEL_DIR = env('LOCAL_OCR_DETECTION_MODEL_DIR', default='')
+LOCAL_OCR_RECOGNITION_MODEL_DIR = env('LOCAL_OCR_RECOGNITION_MODEL_DIR', default='')
+LOCAL_OCR_TESSERACT_CMD = env('LOCAL_OCR_TESSERACT_CMD', default='')
+LOCAL_OCR_TESSERACT_LANGUAGE = env('LOCAL_OCR_TESSERACT_LANGUAGE', default='eng')
+LOCAL_OCR_TESSERACT_TIMEOUT = env.int('LOCAL_OCR_TESSERACT_TIMEOUT', default=20)
+LOCAL_OCR_CPU_THREADS = env.int('LOCAL_OCR_CPU_THREADS', default=2)
+LOCAL_OCR_PDF_MAX_PAGES = env.int('LOCAL_OCR_PDF_MAX_PAGES', default=10)
+LOCAL_OCR_MAX_PIXELS = env.int('LOCAL_OCR_MAX_PIXELS', default=40000000)
+
 # Default primary key field type
 # https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field
 
@@ -185,6 +249,7 @@ REST_FRAMEWORK = {
         'anon': '300/hour',
         'user': '2000/hour',
         'auth': '60/minute',
+        'invitation_public': '20/hour',
         'beneficiary_invitation_resend': '5/hour',
         'beneficiary_claim': '10/hour',
         'beneficiary_notification_retry': '20/hour',

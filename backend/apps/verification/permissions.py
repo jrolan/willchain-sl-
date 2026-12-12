@@ -7,8 +7,17 @@ from apps.accounts.models import Invitation, User
 
 
 def is_assigned_lawyer(case, user):
+    from .models import VerificationCase
+
     if case.assigned_lawyer_id != user.pk or user.account_status != User.AccountStatus.ACTIVE:
         return False
+    if case.submission_type == VerificationCase.SubmissionType.LEGAL_VERIFIER_INITIATED:
+        return Invitation.objects.filter(
+            accepted_user=user,
+            will_id=case.will_id,
+            role=Invitation.RoleChoices.LAWYER_VERIFIER,
+            status=Invitation.Status.ACCEPTED,
+        ).exists()
     return user.role == User.Role.LAWYER_VERIFIER or Invitation.objects.filter(
         accepted_user=user,
         will_id=case.will_id,
@@ -121,6 +130,7 @@ class CanViewCase(BasePermission):
         allowed = (
             u == obj.initiator
             or is_assigned_lawyer(obj, u)
+            or (obj.will_id is not None and obj.will.owner_id == u.pk)
             or u.role == User.Role.ADMINISTRATOR
         )
         if not allowed:

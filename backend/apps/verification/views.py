@@ -23,18 +23,31 @@ from apps.accounts.models import Invitation
 from apps.accounts.permissions import IsActiveAccount, IsAdministrator
 from apps.accounts.services import log_audit_event
 from apps.audit.models import AuditEvent
-from apps.beneficiaries.models import BeneficiaryAllocation
+from apps.beneficiaries.models import BeneficiaryAllocation, WillBeneficiary
 from apps.documents.storage import private_document_storage
+from apps.workflow.serializers import WorkflowSignatureSubmissionSerializer
+from apps.workflow.services import submit_witness_confirmation
+from apps.workflow.models import WorkflowStatus
+from apps.workflow.blockchain import WorkflowConfigurationError, WorkflowUnavailable
 
-from .models import BeneficiaryNotificationOutbox, BeneficiaryRelease, CaseEvidence, VerificationCase
+from .models import (
+    BeneficiaryNotificationOutbox,
+    BeneficiaryRelease,
+    CaseEvidence,
+    CaseWitnessConfirmation,
+    VerificationCase,
+)
 from .permissions import CanRetryReleaseNotification, CanViewCase, IsAssignedLawyer, IsAssignedLawyerForRelease, IsAssignedLawyerOrAdministrator, IsCaseInitiator, lawyer_case_scope_is_authorized
 from .serializers import (
     CaseEvidenceSerializer,
     DecisionSerializer,
-    BeneficiaryAllocationReviewSerializer,
-    BeneficiaryReleaseAuthorizationSerializer,
+    BeneficiaryWillEntryReviewSerializer,
+    BeneficiaryWillContentReleaseAuthorizationSerializer,
     BeneficiaryReleaseStatusSerializer,
+    CaseWitnessConfirmationSerializer,
+    EvidenceReviewSerializer,
     LawyerBeneficiaryAllocationSerializer,
+    LawyerBeneficiaryWillContentSerializer,
     EligibilityAssessmentInputSerializer,
     EligibilityAssessmentSerializer,
     EvidenceUploadSerializer,
@@ -42,8 +55,10 @@ from .serializers import (
     InvitedLawyerAssignmentSerializer,
     LawyerAssignmentSerializer,
     Module8StatusSerializer,
+    MyWitnessConfirmationSerializer,
     VerificationCaseCreateSerializer,
     VerificationCaseSerializer,
+    WitnessConfirmationInputSerializer,
 )
 from .services import (
     assess_eligibility,
@@ -51,14 +66,16 @@ from .services import (
     assign_invited_lawyer,
     dispatch_beneficiary_notification,
     get_case_beneficiary_allocations,
+    get_case_beneficiary_will_entries,
     authorize_will_disclosure,
     begin_review,
-    authorize_beneficiary_releases,
+    authorize_beneficiary_will_content_releases,
     create_case,
     record_decision,
     request_information,
+    review_case_evidence,
     revoke_will_disclosure,
-    review_beneficiary_allocation,
+    review_case_beneficiary_will_entry,
     set_evidence_sufficiency,
     submit_additional_information,
     submit_case,
@@ -77,7 +94,7 @@ class VerificationCaseListCreateAPIView(GenericAPIView):
             return VerificationCase.objects.all().select_related('will', 'initiator', 'assigned_lawyer')
         else:
             return VerificationCase.objects.filter(
-                Q(initiator=user) | Q(assigned_lawyer=user),
+                Q(initiator=user) | Q(assigned_lawyer=user) | Q(will__owner=user),
             ).select_related('will', 'initiator', 'assigned_lawyer').distinct()
 
     def get(self, request, *args, **kwargs):
@@ -120,29 +137,11 @@ class CaseBeneficiaryAllocationReviewAPIView(GenericAPIView):
 
     @transaction.atomic
     def post(self, request, pk, allocation_pk, *args, **kwargs):
-        case = self.get_object()
-        input_serializer = BeneficiaryAllocationReviewSerializer(data=request.data)
-        input_serializer.is_valid(raise_exception=True)
-        allocation = get_object_or_404(
-            BeneficiaryAllocation.objects.select_for_update().select_related('beneficiary'),
-            pk=allocation_pk,
-            beneficiary__will_id=case.will_id,
+        self.get_object()
+        return Response(
+            {'error': {'code': 'ALLOCATION_WORKFLOW_RETIRED', 'message': 'Review beneficiary entries from the will; separate allocation reviews are no longer supported.'}},
+            status=status.HTTP_410_GONE,
         )
-        allocation = review_beneficiary_allocation(
-            case,
-            allocation,
-            request.user,
-            input_serializer.validated_data['review_status'],
-            request=request,
-        )
-        return Response({
-            'data': {
-                'allocation_id': allocation.pk,
-                'review_status': allocation.review_status,
-                'reviewed_at': allocation.reviewed_at,
-            },
-            'message': 'Allocation review recorded.',
-        })
 
 
 class CaseBeneficiaryAllocationListAPIView(GenericAPIView):
@@ -155,6 +154,47 @@ class CaseBeneficiaryAllocationListAPIView(GenericAPIView):
         return Response({'data': LawyerBeneficiaryAllocationSerializer(allocations, many=True).data})
 
 
+class CaseBeneficiaryWillContentListAPIView(GenericAPIView):
+    permission_classes = [IsAuthenticated, IsActiveAccount, IsAssignedLawyer]
+    queryset = VerificationCase.objects.all()
+
+    def get(self, request, pk, *args, **kwargs):
+        case = self.get_object()
+        entries = get_case_beneficiary_will_entries(case, request.user)
+        return Response({'data': LawyerBeneficiaryWillContentSerializer(entries, many=True).data})
+
+
+class CaseBeneficiaryWillContentReviewAPIView(GenericAPIView):
+    permission_classes = [IsAuthenticated, IsActiveAccount, IsAssignedLawyer]
+    queryset = VerificationCase.objects.all()
+
+    @transaction.atomic
+    def post(self, request, pk, beneficiary_pk, *args, **kwargs):
+        case = self.get_object()
+        input_serializer = BeneficiaryWillEntryReviewSerializer(data=request.data)
+        input_serializer.is_valid(raise_exception=True)
+        relationship = get_object_or_404(
+            WillBeneficiary.objects.select_for_update().select_related('will', 'beneficiary_user'),
+            pk=beneficiary_pk,
+            will_id=case.will_id,
+        )
+        relationship = review_case_beneficiary_will_entry(
+            case,
+            relationship,
+            request.user,
+            input_serializer.validated_data['review_status'],
+            request=request,
+        )
+        return Response({
+            'data': {
+                'beneficiary_id': relationship.pk,
+                'review_status': relationship.will_entry_review_status,
+                'reviewed_at': relationship.will_entry_reviewed_at,
+            },
+            'message': 'Beneficiary will-entry review recorded.',
+        })
+
+
 class CaseAuthorizeBeneficiaryReleaseAPIView(GenericAPIView):
     permission_classes = [IsAuthenticated, IsActiveAccount, IsAssignedLawyerForRelease]
     queryset = VerificationCase.objects.all()
@@ -163,23 +203,26 @@ class CaseAuthorizeBeneficiaryReleaseAPIView(GenericAPIView):
     def post(self, request, pk, *args, **kwargs):
         case = get_object_or_404(VerificationCase.objects.select_for_update(), pk=pk)
         self.check_object_permissions(request, case)
-        input_serializer = BeneficiaryReleaseAuthorizationSerializer(data=request.data)
-        input_serializer.is_valid(raise_exception=True)
-        releases = authorize_beneficiary_releases(
-            case,
-            input_serializer.validated_data['allocation_ids'],
-            request.user,
-            request=request,
+        return Response(
+            {'error': {'code': 'ALLOCATION_WORKFLOW_RETIRED', 'message': 'Authorize named will entries instead of separate allocation records.'}},
+            status=status.HTTP_410_GONE,
         )
+
+
+class CaseAuthorizeBeneficiaryWillContentReleaseAPIView(GenericAPIView):
+    permission_classes = [IsAuthenticated, IsActiveAccount, IsAssignedLawyerForRelease]
+    queryset = VerificationCase.objects.all()
+
+    @transaction.atomic
+    def post(self, request, pk, *args, **kwargs):
+        case = get_object_or_404(VerificationCase.objects.select_for_update(), pk=pk)
+        self.check_object_permissions(request, case)
         return Response({
-            'data': {
-                'releases': [
-                    {'release_id': release.pk, 'allocation_id': release.allocation_id, 'status': release.status}
-                    for release in releases
-                ],
+            'error': {
+                'code': 'WORKFLOW_SIGNATURE_REQUIRED',
+                'message': 'Beneficiary releases require a signed, confirmed workflow-chain authorization.',
             },
-            'message': 'Authorized allocation releases have been queued for notification.',
-        })
+        }, status=status.HTTP_410_GONE)
 
 
 class CaseBeneficiaryReleaseStatusAPIView(GenericAPIView):
@@ -191,17 +234,18 @@ class CaseBeneficiaryReleaseStatusAPIView(GenericAPIView):
         releases = BeneficiaryRelease.objects.filter(case=case)
         if request.user != case.assigned_lawyer and request.user.role != User.Role.ADMINISTRATOR:
             releases = releases.filter(
-                allocation__beneficiary__beneficiary_user=request.user,
-                allocation__beneficiary__normalized_email__iexact=request.user.email,
+                Q(beneficiary__beneficiary_user=request.user, beneficiary__normalized_email__iexact=request.user.email)
+                | Q(allocation__beneficiary__beneficiary_user=request.user, allocation__beneficiary__normalized_email__iexact=request.user.email)
             )
-        releases = releases.select_related('allocation').prefetch_related('notification')
+        releases = releases.select_related('allocation', 'beneficiary').prefetch_related('notification')
         data = []
         for release in releases:
             notification = getattr(release, 'notification', None)
             data.append({
                 'release_id': release.pk,
                 'allocation_id': release.allocation_id,
-                'allocation_type': release.allocation.allocation_type,
+                'allocation_type': release.allocation.allocation_type if release.allocation_id else None,
+                'beneficiary_id': release.beneficiary_id,
                 'status': release.status,
                 'notification_status': notification.status if notification else None,
                 'authorized_at': release.authorized_at,
@@ -222,7 +266,7 @@ class BeneficiaryReleaseNotificationRetryAPIView(GenericAPIView):
         outbox, _ = BeneficiaryNotificationOutbox.objects.get_or_create(
             release=release,
             defaults={
-                'recipient_email': release.allocation.beneficiary.normalized_email,
+                'recipient_email': release.beneficiary_relationship.normalized_email,
                 'available_at': timezone.now(),
             },
         )
@@ -238,7 +282,7 @@ class BeneficiaryReleaseNotificationRetryAPIView(GenericAPIView):
             AuditEvent.EventType.SECURITY_ALERT,
             request=request,
             actor=request.user,
-            target_user=release.allocation.beneficiary.beneficiary_user,
+            target_user=release.beneficiary_relationship.beneficiary_user,
             details={'event': 'beneficiary_notification_retry_requested', 'release_id': release.pk, 'outbox_id': outbox.pk},
         )
         transaction.on_commit(lambda: dispatch_beneficiary_notification(outbox.pk))
@@ -369,7 +413,7 @@ class CaseEvidenceListCreateAPIView(GenericAPIView):
 
     def get_permissions(self):
         if self.request.method == 'POST':
-            return [IsAuthenticated(), IsActiveAccount(), IsCaseInitiator()]
+            return [IsAuthenticated(), IsActiveAccount(), CanViewCase()]
         return [IsAuthenticated(), IsActiveAccount(), CanViewCase()]
 
     def get(self, request, pk, *args, **kwargs):
@@ -470,6 +514,126 @@ class CaseEvidenceSufficiencyAPIView(GenericAPIView):
         return Response({
             'data': CaseEvidenceSerializer(evidence).data,
             'message': 'Evidence sufficiency updated.',
+        })
+
+
+class CaseEvidenceReviewAPIView(GenericAPIView):
+    permission_classes = [IsAuthenticated, IsActiveAccount, IsAssignedLawyer]
+
+    def post(self, request, pk, evidence_pk, *args, **kwargs):
+        evidence = get_object_or_404(CaseEvidence.objects.select_related('case'), pk=evidence_pk, case_id=pk)
+        self.check_object_permissions(request, evidence.case)
+        input_serializer = EvidenceReviewSerializer(data=request.data)
+        input_serializer.is_valid(raise_exception=True)
+        evidence = review_case_evidence(
+            evidence,
+            request.user,
+            input_serializer.validated_data['review_status'],
+            input_serializer.validated_data['reason'],
+            request=request,
+        )
+        return Response({
+            'data': CaseEvidenceSerializer(evidence).data,
+            'message': 'Evidence review recorded.',
+        })
+
+
+class CaseWitnessConfirmationListAPIView(GenericAPIView):
+    permission_classes = [IsAuthenticated, IsActiveAccount, IsAssignedLawyerOrAdministrator]
+    queryset = VerificationCase.objects.all()
+
+    def get(self, request, pk, *args, **kwargs):
+        case = self.get_object()
+        confirmations = CaseWitnessConfirmation.objects.filter(case=case).select_related('witness')
+        return Response({'data': CaseWitnessConfirmationSerializer(confirmations, many=True).data})
+
+
+class MyWitnessConfirmationsAPIView(GenericAPIView):
+    permission_classes = [IsAuthenticated, IsActiveAccount]
+
+    def get(self, request, *args, **kwargs):
+        confirmations = CaseWitnessConfirmation.objects.filter(
+            witness=request.user,
+            invitation__accepted_user=request.user,
+            invitation__status=Invitation.Status.ACCEPTED,
+            invitation__role=Invitation.RoleChoices.WITNESS,
+        ).select_related('case__will__owner').order_by('-requested_at')
+        return Response({'data': MyWitnessConfirmationSerializer(confirmations, many=True).data})
+
+    @transaction.atomic
+    def post(self, request, pk, *args, **kwargs):
+        confirmation = get_object_or_404(
+            CaseWitnessConfirmation.objects.select_for_update().select_related('case', 'invitation'),
+            pk=pk,
+            witness=request.user,
+            invitation__accepted_user=request.user,
+            invitation__status=Invitation.Status.ACCEPTED,
+            invitation__role=Invitation.RoleChoices.WITNESS,
+        )
+        if confirmation.case.status != VerificationCase.Status.APPROVED:
+            raise ValidationError('This witness confirmation is not currently open.')
+        if confirmation.status != CaseWitnessConfirmation.Status.PENDING:
+            return Response(
+                {'error': {'code': 'CONFIRMATION_ALREADY_RECORDED', 'message': 'A response has already been recorded.'}},
+                status=status.HTTP_409_CONFLICT,
+            )
+        input_serializer = WitnessConfirmationInputSerializer(data=request.data)
+        input_serializer.is_valid(raise_exception=True)
+        if input_serializer.validated_data['decision'] == CaseWitnessConfirmation.Status.CONFIRMED:
+            signature_serializer = WorkflowSignatureSubmissionSerializer(data=request.data)
+            signature_serializer.is_valid(raise_exception=True)
+            try:
+                workflow_confirmation = submit_witness_confirmation(
+                    confirmation,
+                    request.user,
+                    signature_serializer.validated_data['signature'],
+                    signature_serializer.validated_data['nonce'],
+                    signature_serializer.validated_data['deadline'],
+                    statement=input_serializer.validated_data['statement'].strip(),
+                    request=request,
+                )
+            except (WorkflowConfigurationError, WorkflowUnavailable) as error:
+                return Response(
+                    {'error': {'code': 'WORKFLOW_CHAIN_UNAVAILABLE', 'message': str(error)}},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+            response_status = (
+                status.HTTP_200_OK
+                if workflow_confirmation.status == WorkflowStatus.CONFIRMED
+                else status.HTTP_202_ACCEPTED
+            )
+            return Response({
+                'data': MyWitnessConfirmationSerializer(confirmation).data,
+                'workflow': {
+                    'status': workflow_confirmation.status,
+                    'transaction_hash': workflow_confirmation.transaction_hash or None,
+                    'confirmations': workflow_confirmation.confirmations,
+                },
+                'message': (
+                    'Your witness confirmation has been confirmed on chain.'
+                    if workflow_confirmation.status == WorkflowStatus.CONFIRMED
+                    else 'Your witness confirmation was submitted and is awaiting blockchain confirmation.'
+                ),
+            }, status=response_status)
+        confirmation.status = input_serializer.validated_data['decision']
+        confirmation.statement = input_serializer.validated_data['statement'].strip()
+        confirmation.responded_at = timezone.now()
+        confirmation.save(update_fields=['status', 'statement', 'responded_at'])
+        log_audit_event(
+            AuditEvent.EventType.SECURITY_ALERT,
+            request=request,
+            actor=request.user,
+            target_user=confirmation.case.initiator,
+            details={
+                'event': 'post_death_witness_confirmation_recorded',
+                'case_id': confirmation.case_id,
+                'confirmation_id': confirmation.pk,
+                'decision': confirmation.status,
+            },
+        )
+        return Response({
+            'data': MyWitnessConfirmationSerializer(confirmation).data,
+            'message': 'Your witness confirmation has been recorded.',
         })
 
 

@@ -61,12 +61,13 @@ test("Error message normalization handles nested DRF errors and generic fallback
 
 test("InvitationDetail shape matches backend response contract", () => {
   const detail = {
-    email: "i***@example.com",
+    email: "invitee@example.com",
     first_name: "Jane",
     last_name: "Doe",
     role: "WITNESS",
     role_display: "Witness",
     inviter_name: "John Smith",
+    account_exists: false,
   };
 
   assert.equal(typeof detail.email, "string");
@@ -74,6 +75,7 @@ test("InvitationDetail shape matches backend response contract", () => {
   assert.ok(["WITNESS", "LAWYER_VERIFIER"].includes(detail.role));
   assert.equal(detail.role_display.length > 0, true);
   assert.equal(detail.inviter_name.length > 0, true);
+  assert.equal(typeof detail.account_exists, "boolean");
 });
 
 // ---------------------------------------------------------------------------
@@ -196,4 +198,32 @@ test("Change password payload contract matches backend expectations", () => {
   assert.ok(payload.new_password.length >= 8);
   assert.equal(payload.new_password, payload.new_password_confirmation);
   assert.notEqual(payload.current_password, payload.new_password);
+});
+
+test("Wallet status and challenge shapes match wallet enrollment contracts", () => {
+  const status = {
+    required: true,
+    linked: false,
+    address: null,
+    wallet_type: null,
+    chain_id: null,
+    recovery_pending: false,
+  };
+  assert.equal(status.required, true);
+  assert.equal(status.linked, false);
+  assert.equal(status.address, null);
+  assert.equal(status.wallet_type, null);
+
+  const challenge = {
+    challenge_id: 4,
+    address: "0x1111111111111111111111111111111111111111",
+    chain_id: 31337,
+    purpose: "LINK",
+    message: "WillChain Wallet Identity",
+    expires_at: "2026-12-08T12:30:00+00:00",
+  };
+  assert.equal(challenge.purpose, "LINK");
+  assert.equal(challenge.address.length, 42);
+  assert.ok(challenge.message.includes("WillChain"));
+  assert.ok(challenge.challenge_id > 0);
 });

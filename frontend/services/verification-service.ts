@@ -1,9 +1,11 @@
 import { apiDownload, apiRequest } from '@/services/auth-service';
 import type {
   CaseEvidence,
-  CaseBeneficiaryAllocation,
+  CaseBeneficiaryWillEntry,
+  CaseWitnessConfirmation,
   CreateCasePayload,
   Module8VerificationStatus,
+  MyWitnessConfirmation,
   VerificationCase,
 } from '@/types/verification';
 import type { LawyerWillContent } from '@/types/wills';
@@ -25,19 +27,47 @@ export const assignInvitedLawyer = (caseId: number, invitationId: number) =>
 export const getLawyerWill = (willId: number) =>
   apiRequest<{ data: LawyerWillContent }>(`/wills/${willId}/lawyer-view/`);
 
-export const getCaseAllocations = (caseId: number) =>
-  apiRequest<{ data: CaseBeneficiaryAllocation[] }>(`${BASE}/cases/${caseId}/allocations/`);
+export const getAssignedReviewWills = () =>
+  apiRequest<{ data: LawyerWillContent[] }>('/wills/assigned-reviews/');
 
-export const reviewCaseAllocation = (caseId: number, allocationId: number, reviewStatus: "VERIFIED" | "WITHHELD") =>
-  apiRequest<{ data: { allocation_id: number; review_status: string; reviewed_at: string } }>(
-    `${BASE}/cases/${caseId}/allocations/${allocationId}/review/`,
+export const getCaseWitnessConfirmations = (caseId: number) =>
+  apiRequest<{ data: CaseWitnessConfirmation[] }>(`${BASE}/cases/${caseId}/witness-confirmations/`);
+
+export const getMyWitnessConfirmations = () =>
+  apiRequest<{ data: MyWitnessConfirmation[] }>(`${BASE}/witness-confirmations/`);
+
+export const respondToWitnessConfirmation = (
+  confirmationId: number,
+  decision: 'CONFIRMED' | 'DISPUTED',
+  statement: string,
+  approval?: { signature: string; nonce: number; deadline: number },
+) =>
+  apiRequest<{
+    data: MyWitnessConfirmation;
+    message: string;
+    workflow?: {
+      status: "PENDING" | "CONFIRMED" | "FAILED";
+      transaction_hash: string | null;
+      confirmations: number;
+    };
+  }>(
+    `${BASE}/witness-confirmations/${confirmationId}/`,
+    { method: 'POST', body: JSON.stringify({ decision, statement, ...approval }) },
+  );
+
+export const getCaseBeneficiaryWillEntries = (caseId: number) =>
+  apiRequest<{ data: CaseBeneficiaryWillEntry[] }>(`${BASE}/cases/${caseId}/beneficiaries/`);
+
+export const reviewCaseBeneficiaryWillEntry = (caseId: number, beneficiaryId: number, reviewStatus: "VERIFIED" | "WITHHELD") =>
+  apiRequest<{ data: { beneficiary_id: number; review_status: string; reviewed_at: string } }>(
+    `${BASE}/cases/${caseId}/beneficiaries/${beneficiaryId}/review/`,
     { method: "POST", body: JSON.stringify({ review_status: reviewStatus }) },
   );
 
-export const authorizeCaseBeneficiaryReleases = (caseId: number, allocationIds: number[]) =>
-  apiRequest<{ data: { releases: Array<{ release_id: number; allocation_id: number; status: string }> }; message: string }>(
-    `${BASE}/cases/${caseId}/authorize-release/`,
-    { method: "POST", body: JSON.stringify({ allocation_ids: allocationIds }) },
+export const authorizeCaseBeneficiaryWillContentReleases = (caseId: number, beneficiaryIds: number[]) =>
+  apiRequest<{ data: { releases: Array<{ release_id: number; beneficiary_id: number; status: string }> }; message: string }>(
+    `${BASE}/cases/${caseId}/authorize-will-content-release/`,
+    { method: "POST", body: JSON.stringify({ beneficiary_ids: beneficiaryIds }) },
   );
 
 export const createCase = (payload: CreateCasePayload) =>
@@ -84,6 +114,20 @@ export const setEvidenceSufficiency = (caseId: number, evidenceId: number, suffi
     },
   );
 
+export const reviewCaseEvidence = (
+  caseId: number,
+  evidenceId: number,
+  reviewStatus: CaseEvidence['review_status'],
+  reason: string,
+) =>
+  apiRequest<{ data: CaseEvidence; message: string }>(
+    `${BASE}/cases/${caseId}/evidence/${evidenceId}/review/`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ review_status: reviewStatus, reason }),
+    },
+  );
+
 export const beginReview = (caseId: number) =>
   apiRequest<{ data: VerificationCase; message: string }>(`${BASE}/cases/${caseId}/begin-review/`, {
     method: 'POST',
@@ -108,6 +152,25 @@ export const recordDecision = (caseId: number, decision: 'APPROVED' | 'REJECTED'
     method: 'POST',
     body: JSON.stringify({ decision, notes }),
   });
+
+export interface BeneficiaryReleaseStatus {
+  release_id: number;
+  allocation_id: number | null;
+  allocation_type: string | null;
+  beneficiary_id: number | null;
+  status: "AUTHORIZED" | "REVOKED" | "ACKNOWLEDGED";
+  notification_status: "PENDING" | "PROCESSING" | "DELIVERED" | "FAILED" | null;
+  authorized_at: string;
+}
+
+export const getCaseBeneficiaryReleaseStatus = (caseId: number) =>
+  apiRequest<{ data: BeneficiaryReleaseStatus[] }>(`${BASE}/cases/${caseId}/release-status/`);
+
+export const retryBeneficiaryReleaseNotification = (releaseId: number) =>
+  apiRequest<{ data: { release_id: number; notification_status: string } }>(
+    `/verification/releases/${releaseId}/retry-notification/`,
+    { method: 'POST' },
+  );
 
 export const assessEligibility = (caseId: number, isEligible: boolean, notes: string) =>
   apiRequest<{ data: unknown; message: string }>(

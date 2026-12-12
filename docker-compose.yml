@@ -22,6 +22,8 @@ services:
       - ./backend/.env
     environment:
       POSTGRES_HOST: db
+      INTEGRITY_RPC_URL: ${INTEGRITY_RPC_URL:-http://host.docker.internal:8545}
+      WORKFLOW_RPC_URL: ${WORKFLOW_RPC_URL:-http://host.docker.internal:8545}
     command: sh -c "python manage.py migrate && python manage.py runserver 0.0.0.0:8000"
     volumes:
       - ./backend:/app
@@ -45,7 +47,25 @@ services:
       - ./backend/.env
     environment:
       POSTGRES_HOST: db
+      INTEGRITY_RPC_URL: ${INTEGRITY_RPC_URL:-http://host.docker.internal:8545}
     command: python manage.py process_integrity_anchors --loop
+    volumes:
+      - ./backend:/app
+      - willchain_private_documents:/app/private_documents
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  workflow-worker:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    environment:
+      POSTGRES_HOST: db
+      WORKFLOW_RPC_URL: ${WORKFLOW_RPC_URL:-http://host.docker.internal:8545}
+    command: python manage.py process_workflow_transactions --loop
     volumes:
       - ./backend:/app
       - willchain_private_documents:/app/private_documents

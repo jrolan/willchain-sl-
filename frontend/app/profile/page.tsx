@@ -2,11 +2,12 @@
 
 import { useRouter } from "next/navigation";
 import { FormEvent, useEffect, useRef, useState } from "react";
-import { Camera, CheckCircle2, KeyRound, LockKeyhole, Mail, Phone, ShieldCheck, UserRound, X } from "lucide-react";
+import { Camera, CheckCircle2, KeyRound, LockKeyhole, Mail, Phone, ShieldCheck, UserRound, WalletCards, X } from "lucide-react";
 
 import { DashboardShell } from "@/components/layout/dashboard-shell";
 import { useAuth } from "@/lib/auth-context";
-import { changePassword, getProfile, updateProfile } from "@/services/auth-service";
+import { connectWalletIdentity, subscribeWalletProvider, type EthereumProvider, type WalletProviderEvent } from "@/lib/wallet-provider.mjs";
+import { changePassword, createWalletChallenge, getProfile, updateProfile, verifyWalletSignature } from "@/services/auth-service";
 import type { User } from "@/types/auth";
 
 const API_ORIGIN = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1").replace(/\/api\/v1\/?$/, "");
@@ -37,6 +38,8 @@ export default function ProfilePage() {
   const [passwordMessage, setPasswordMessage] = useState("");
   const [passwordError, setPasswordError] = useState("");
   const [passwordBusy, setPasswordBusy] = useState(false);
+  const [walletBusy, setWalletBusy] = useState(false);
+  const [walletMessage, setWalletMessage] = useState("");
 
   // Authentication guard
   useEffect(() => {
@@ -46,12 +49,53 @@ export default function ProfilePage() {
   }, [initialLoading, authUser, router]);
 
   useEffect(() => {
+    let active = true;
     getProfile().then(({ data }) => {
+      if (!active) return;
       setUser(data);
       setForm({ first_name: data.first_name, last_name: data.last_name, phone_number: data.phone_number });
       setAvatarPreview(avatarUrl(data.avatar));
-    }).catch((loadError) => setError(loadError instanceof Error ? loadError.message : "Profile could not be loaded."));
+    }).catch((loadError) => {
+      if (active) setError(loadError instanceof Error ? loadError.message : "Profile could not be loaded.");
+    });
+    return () => {
+      active = false;
+    };
+  }, [authUser?.id]);
+
+  useEffect(() => {
+    const ethereum = (window as Window & { ethereum?: EthereumProvider }).ethereum;
+    return subscribeWalletProvider(ethereum, (event: WalletProviderEvent) => {
+      setWalletMessage(
+        event === "disconnect"
+          ? "Wallet provider disconnected. The linked identity remains server-verified."
+          : "Wallet account or network changed. The linked identity remains server-verified.",
+      );
+      getProfile()
+        .then(({ data }) => setUser(data))
+        .catch((loadError) => setError(loadError instanceof Error ? loadError.message : "Wallet status could not be refreshed."));
+    });
   }, []);
+
+  async function connectWallet() {
+    setWalletBusy(true);
+    setError("");
+    setWalletMessage("");
+    try {
+      const ethereum = (window as Window & { ethereum?: EthereumProvider }).ethereum;
+      const response = await connectWalletIdentity(ethereum, {
+        createWalletChallenge,
+        verifyWalletSignature,
+      });
+      setUser(response.data);
+      await refreshUser();
+      setWalletMessage(response.message);
+    } catch (walletError) {
+      setError(walletError instanceof Error ? walletError.message : "Wallet could not be connected.");
+    } finally {
+      setWalletBusy(false);
+    }
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -149,12 +193,30 @@ export default function ProfilePage() {
 
           {error && <div className="account-settings-alert" role="alert">{error}</div>}
           {message && <div className="account-settings-success" role="status">{message}</div>}
+          {walletMessage && <div className="account-settings-success" role="status">{walletMessage}</div>}
 
           <div className="account-settings-status-grid">
             <article><span><UserRound size={15} /> Account role</span><strong>{user?.role ?? "Loading"}</strong></article>
             <article><span><Mail size={15} /> Email verification</span><strong>{user?.email_verified ? "Verified" : "Pending"}</strong></article>
             <article><span><LockKeyhole size={15} /> Account status</span><strong>{user?.account_status ?? "Loading"}</strong></article>
           </div>
+
+          {user?.wallet_status?.required && (
+            <section className="account-settings-panel wallet-identity-panel">
+              <header><span><WalletCards size={16} /></span><div><h2>Wallet identity</h2><p>Connect and prove ownership of the wallet used for this account.</p></div></header>
+              <div className="wallet-identity-status">
+                <div>
+                  <strong>{user.wallet_status.linked ? "Wallet linked" : "Wallet enrollment required"}</strong>
+                  {user.wallet_status.address && <code>{user.wallet_status.address}</code>}
+                </div>
+                {!user.wallet_status.linked && (
+                  <button type="button" onClick={connectWallet} disabled={walletBusy}>
+                    {walletBusy ? "Verifying..." : "Connect MetaMask"}
+                  </button>
+                )}
+              </div>
+            </section>
+          )}
 
           <div className="account-settings-grid">
             <aside className="account-profile-card">

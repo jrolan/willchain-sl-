@@ -1,5 +1,8 @@
+from datetime import timedelta
+
 from django.db.models import ProtectedError
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
@@ -31,6 +34,16 @@ class WillManagementApiTests(APITestCase):
             format='json',
         )
         return {'HTTP_AUTHORIZATION': f"Bearer {login_response.data['data']['access']}"}
+
+    def accept_lawyer_invitation(self, *, owner, lawyer, will):
+        return Invitation.objects.create(
+            inviter=owner,
+            accepted_user=lawyer,
+            will=will,
+            email=lawyer.email,
+            role=Invitation.RoleChoices.LAWYER_VERIFIER,
+            status=Invitation.Status.ACCEPTED,
+        )
 
     def test_owner_can_create_will(self):
         owner = self.active_user(email='owner1@example.com')
@@ -458,17 +471,11 @@ class WillManagementApiTests(APITestCase):
             content={'body': 'confidential owner-authored terms'},
             status=Will.Status.FINALIZED,
         )
-        VerificationCase.objects.create(
-            will=will,
-            initiator=owner,
-            assigned_lawyer=lawyer,
-            case_type=VerificationCase.CaseType.POST_DEATH_VERIFY,
-            submission_type=VerificationCase.SubmissionType.BENEFICIARY_CLAIM,
-            status=VerificationCase.Status.UNDER_REVIEW,
-        )
+        self.accept_lawyer_invitation(owner=owner, lawyer=lawyer, will=will)
 
         headers = self.auth_headers(lawyer)
         read_response = self.client.get(reverse('wills:will-lawyer-view', args=[will.pk]), **headers)
+        list_response = self.client.get(reverse('wills:assigned-review-list'), **headers)
         update_response = self.client.patch(
             reverse('wills:will-detail', args=[will.pk]),
             {'content': {'body': 'tampered'}},
@@ -480,6 +487,9 @@ class WillManagementApiTests(APITestCase):
 
         self.assertEqual(read_response.status_code, status.HTTP_200_OK)
         self.assertEqual(read_response.data['data']['content']['body'], 'confidential owner-authored terms')
+        self.assertEqual(list_response.status_code, status.HTTP_200_OK)
+        self.assertEqual([item['id'] for item in list_response.data['data']], [will.pk])
+        self.assertEqual(list_response.data['data'][0]['owner_display_name'], 'Will Owner')
         self.assertEqual(update_response.status_code, status.HTTP_404_NOT_FOUND)
         self.assertEqual(delete_response.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
         self.assertEqual(finalize_response.status_code, status.HTTP_404_NOT_FOUND)
@@ -502,40 +512,23 @@ class WillManagementApiTests(APITestCase):
             **self.auth_headers(lawyer),
         )
 
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
         self.assertTrue(AuditEvent.objects.filter(
             event_type=AuditEvent.EventType.WILL_ACCESS_DENIED,
             actor=lawyer,
-            details__operation='LAWYER_READ',
+            details__operation='LAWYER_ASSIGNED_REVIEW',
         ).exists())
 
-    def test_pre_death_lawyer_read_requires_active_owner_disclosure(self):
+    def test_accepted_lawyer_invitation_grants_read_only_access_without_verification_case(self):
         owner = self.active_user(email='predath-read-owner@example.com')
         lawyer = self.active_user(email='predath-read-lawyer@example.com', role=User.Role.LAWYER_VERIFIER)
         will = Will.objects.create(owner=owner, title='Pre-death will', content={'body': 'private terms'}, status=Will.Status.FINALIZED)
-        case = VerificationCase.objects.create(
-            will=will,
-            initiator=owner,
-            assigned_lawyer=lawyer,
-            case_type=VerificationCase.CaseType.PRE_DEATH_REVIEW,
-            submission_type=VerificationCase.SubmissionType.OWNER_INITIATED,
-            status=VerificationCase.Status.UNDER_REVIEW,
-        )
         headers = self.auth_headers(lawyer)
 
         denied = self.client.get(reverse('wills:will-lawyer-view', args=[will.pk]), **headers)
-        self.assertEqual(denied.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(denied.status_code, status.HTTP_404_NOT_FOUND)
 
-        WillDisclosureAuthorization.objects.create(
-            case=case,
-            authorised_by=owner,
-            storage_key='a' * 64,
-            original_filename='disclosed-copy.pdf',
-            media_type='application/pdf',
-            file_size=1024,
-            checksum_sha256='b' * 64,
-            is_active=True,
-        )
+        self.accept_lawyer_invitation(owner=owner, lawyer=lawyer, will=will)
         allowed = self.client.get(reverse('wills:will-lawyer-view', args=[will.pk]), **headers)
         self.assertEqual(allowed.status_code, status.HTTP_200_OK)
         self.assertEqual(allowed.data['data']['content']['body'], 'private terms')
@@ -572,6 +565,59 @@ class WillManagementApiTests(APITestCase):
         self.assertEqual(self.client.get(reverse('wills:will-detail', args=[will.pk]), **headers).status_code, status.HTTP_404_NOT_FOUND)
         self.assertEqual(self.client.post(reverse('wills:will-finalize', args=[will.pk]), **headers).status_code, status.HTTP_404_NOT_FOUND)
 
+    def test_admin_directory_lists_assignments_without_will_content(self):
+        admin_user = self.active_user(email='directory-admin@example.com', role=User.Role.ADMINISTRATOR)
+        owner = self.active_user(email='directory-owner@example.com', first_name='Owner', last_name='Name')
+        lawyer = self.active_user(email='directory-lawyer@example.com', first_name='Lawyer', last_name='Name', role=User.Role.LAWYER_VERIFIER)
+        witness = self.active_user(email='directory-witness@example.com', first_name='Witness', last_name='Name', role=User.Role.WITNESS)
+        will = Will.objects.create(
+            owner=owner,
+            title='Private Will Title',
+            content={'private_detail': 'Secret will content'},
+        )
+        expires_at = timezone.now() + timedelta(days=1)
+        Invitation.objects.create(
+            inviter=owner,
+            accepted_user=lawyer,
+            will=will,
+            email=lawyer.email,
+            role=Invitation.RoleChoices.LAWYER_VERIFIER,
+            status=Invitation.Status.ACCEPTED,
+            expires_at=expires_at,
+        )
+        Invitation.objects.create(
+            inviter=owner,
+            accepted_user=witness,
+            will=will,
+            email=witness.email,
+            role=Invitation.RoleChoices.WITNESS,
+            status=Invitation.Status.ACCEPTED,
+            expires_at=expires_at,
+        )
+
+        response = self.client.get(
+            reverse('wills:admin-directory'),
+            **self.auth_headers(admin_user),
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        will_row = response.data['data']['wills'][0]
+        self.assertEqual(will_row['owner_name'], 'Owner Name')
+        self.assertEqual(will_row['assigned_lawyers'][0]['name'], 'Lawyer Name')
+        self.assertEqual(will_row['assigned_witnesses'][0]['name'], 'Witness Name')
+        self.assertNotIn('title', will_row)
+        self.assertNotIn('content', will_row)
+        self.assertNotIn('Private Will Title', str(response.data))
+        self.assertNotIn('Secret will content', str(response.data))
+
+    def test_non_admin_cannot_access_admin_will_directory(self):
+        owner = self.active_user(email='directory-private-owner@example.com')
+        response = self.client.get(
+            reverse('wills:admin-directory'),
+            **self.auth_headers(owner),
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
     def test_inactive_or_suspended_owner_cannot_access_wills(self):
         for status_choice in (User.AccountStatus.PENDING_VERIFICATION, User.AccountStatus.INACTIVE, User.AccountStatus.SUSPENDED):
             user = self.active_user(email=f'inactive_{status_choice.lower()}@example.com', account_status=status_choice)
@@ -606,7 +652,7 @@ class WillManagementApiTests(APITestCase):
 
     def test_invited_witness_can_record_version_bound_attestation_without_will_access(self):
         owner = self.active_user(email='witness-owner@example.com')
-        witness = self.active_user(email='scoped-witness@example.com')
+        witness = self.active_user(email='scoped-witness@example.com', role=User.Role.OWNER)
         will = Will.objects.create(owner=owner, title='Signing Will', content={'body': 'private contents'})
         will.finalize()
         invitation = Invitation.objects.create(
@@ -647,7 +693,7 @@ class WillManagementApiTests(APITestCase):
 
     def test_witness_cannot_attest_before_finalization_or_for_another_account(self):
         owner = self.active_user(email='draft-witness-owner@example.com')
-        witness = self.active_user(email='draft-witness@example.com')
+        witness = self.active_user(email='draft-witness@example.com', role=User.Role.WITNESS)
         other_user = self.active_user(email='other-witness@example.com')
         will = Will.objects.create(owner=owner, title='Draft Signing Will', content={})
         invitation = Invitation.objects.create(
@@ -675,9 +721,40 @@ class WillManagementApiTests(APITestCase):
         )
         self.assertEqual(wrong_user_response.status_code, status.HTTP_404_NOT_FOUND)
 
+    def test_revoked_witness_invitation_grants_no_witness_access(self):
+        owner = self.active_user(email='mismatched-witness-owner@example.com')
+        lawyer = self.active_user(
+            email='mismatched-witness-lawyer@example.com',
+            role=User.Role.LAWYER_VERIFIER,
+        )
+        will = Will.objects.create(owner=owner, title='Mismatched Witness Will', content={})
+        will.finalize()
+        invitation = Invitation.objects.create(
+            inviter=owner,
+            accepted_user=lawyer,
+            will=will,
+            email=lawyer.email,
+            role=Invitation.RoleChoices.WITNESS,
+            status=Invitation.Status.REVOKED,
+        )
+        headers = self.auth_headers(lawyer)
+
+        assignments = self.client.get(reverse('wills:my-witness-assignments'), **headers)
+        attestation = self.client.post(
+            reverse('wills:witness-attestation', args=[invitation.pk]),
+            {'decision': WitnessAttestation.Status.ATTESTED, 'witnessed_signing': True},
+            format='json',
+            **headers,
+        )
+
+        self.assertEqual(assignments.status_code, status.HTTP_200_OK)
+        self.assertEqual(assignments.data['data'], [])
+        self.assertEqual(attestation.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertFalse(WitnessAttestation.objects.filter(invitation=invitation).exists())
+
     def test_witness_attestation_requires_explicit_observation_confirmation(self):
         owner = self.active_user(email='confirmation-owner@example.com')
-        witness = self.active_user(email='confirmation-witness@example.com')
+        witness = self.active_user(email='confirmation-witness@example.com', role=User.Role.WITNESS)
         will = Will.objects.create(owner=owner, title='Confirmation Will', content={})
         will.finalize()
         invitation = Invitation.objects.create(

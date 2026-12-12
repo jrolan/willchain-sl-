@@ -1,0 +1,7 @@
+# Optional CPU-only local OCR stack for Windows x64 / Python 3.12.
+# Install the backend requirements first, then this file in the same venv.
+paddlepaddle==3.3.0
+paddleocr==3.7.0
+opencv-contrib-python==4.10.0.84
+pytesseract==0.3.13
+pypdfium2==5.15.2

@@ -1,6 +1,6 @@
 export type CaseType = 'PRE_DEATH_REVIEW' | 'POST_DEATH_VERIFY';
 
-export type SubmissionType = 'OWNER_INITIATED' | 'BENEFICIARY_CLAIM' | 'CLAIMED_EXECUTOR';
+export type SubmissionType = 'OWNER_INITIATED' | 'BENEFICIARY_CLAIM' | 'CLAIMED_EXECUTOR' | 'LEGAL_VERIFIER_INITIATED';
 
 export type CaseStatus =
   | 'PENDING_ELIGIBILITY'
@@ -42,7 +42,39 @@ export interface CaseEvidence {
   file_size: number;
   checksum_sha256: string;
   sufficiency_flag: boolean;
+  review_status: "PENDING" | "ACCEPTED" | "REJECTED" | "ADDITIONAL_INFORMATION_REQUIRED";
+  review_reason: string;
+  reviewed_by: number | null;
+  reviewed_at: string | null;
+  uploaded_by_name: string | null;
   created_at: string;
+}
+
+export interface WitnessConfirmationSummary {
+  assigned: number;
+  confirmed: number;
+  pending: number;
+  disputed: number;
+}
+
+export interface CaseWitnessConfirmation {
+  id: number;
+  witness_name: string;
+  status: "PENDING" | "CONFIRMED" | "DISPUTED";
+  statement: string;
+  requested_at: string;
+  responded_at: string | null;
+}
+
+export interface MyWitnessConfirmation {
+  id: number;
+  case_id: number;
+  will_title: string;
+  owner_name: string;
+  status: "PENDING" | "CONFIRMED" | "DISPUTED";
+  statement: string;
+  requested_at: string;
+  responded_at: string | null;
 }
 
 export interface WillDisclosureAuthorization {
@@ -67,6 +99,8 @@ export interface EligibilityAssessment {
 export interface VerificationCase {
   id: number;
   will: number | null;
+  will_title: string | null;
+  will_owner_display_name: string | null;
   initiator_id: number;
   assigned_lawyer_id: number | null;
   case_type: CaseType;
@@ -75,6 +109,8 @@ export interface VerificationCase {
   claimed_executor_basis: string;
   decision_notes: string;
   information_request_notes: string;
+  submitted_at: string | null;
+  witness_confirmation_summary: WitnessConfirmationSummary;
   assigned_lawyer_display: AssignedLawyerDisplay | null;
   evidence: CaseEvidence[];
   status_history: CaseStatusHistoryItem[];
@@ -85,16 +121,20 @@ export interface VerificationCase {
   updated_at: string;
 }
 
-export interface CaseBeneficiaryAllocation {
-  id: number;
-  beneficiary_name: string;
-  allocation_type: "FIXED_AMOUNT" | "PERCENTAGE" | "SPECIFIC_ITEM";
-  description: string;
-  amount: string | null;
-  currency_code: string;
-  percentage: string | null;
+export interface CaseBeneficiaryWillEntry {
+  beneficiary_id: number;
+  full_name: string;
+  recipient_email: string;
+  relationship_type: string;
+  eligible: boolean;
+  reason: string;
+  beneficiary_entries: Array<Record<string, string>>;
+  gifts: Array<Record<string, string>>;
   review_status: "PENDING" | "VERIFIED" | "WITHHELD";
   reviewed_at: string | null;
+  release_id: number | null;
+  release_status: "AUTHORIZED" | "REVOKED" | "ACKNOWLEDGED" | null;
+  notification_status: "PENDING" | "PROCESSING" | "DELIVERED" | "FAILED" | null;
 }
 
 export interface CreateCasePayload {

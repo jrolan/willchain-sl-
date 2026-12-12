@@ -14,12 +14,20 @@ class BeneficiaryUserProfileSerializer(serializers.ModelSerializer):
 
 
 class WillBeneficiarySerializer(serializers.ModelSerializer):
+    phone_number = serializers.RegexField(
+        regex=r'^\+?[0-9\s().-]{5,30}$',
+        required=False,
+        allow_blank=True,
+        max_length=30,
+    )
     recipient_email = serializers.SerializerMethodField()
     beneficiary_user_email = serializers.SerializerMethodField()
     beneficiary_user_profile = BeneficiaryUserProfileSerializer(source='beneficiary_user', read_only=True)
     latest_invitation_status = serializers.SerializerMethodField()
     latest_invitation_expires_at = serializers.SerializerMethodField()
     latest_invitation_sent_at = serializers.SerializerMethodField()
+    latest_release_status = serializers.SerializerMethodField()
+    latest_notification_status = serializers.SerializerMethodField()
 
     class Meta:
         model = WillBeneficiary
@@ -33,7 +41,10 @@ class WillBeneficiarySerializer(serializers.ModelSerializer):
             'latest_invitation_status',
             'latest_invitation_expires_at',
             'latest_invitation_sent_at',
+            'latest_release_status',
+            'latest_notification_status',
             'full_name',
+            'phone_number',
             'relationship_type',
             'status',
             'identity_verification_status',
@@ -82,20 +93,62 @@ class WillBeneficiarySerializer(serializers.ModelSerializer):
         invitation = self._latest_invitation(obj)
         return invitation.sent_at if invitation else None
 
+    def get_latest_release_status(self, obj):
+        release = getattr(obj, 'will_content_release', None)
+        if release:
+            return release.status
+        release = (
+            obj.allocations.select_related('release_authorization')
+            .exclude(release_authorization=None)
+            .order_by('-release_authorization__authorized_at')
+            .first()
+        )
+        if not release:
+            return None
+        return getattr(release.release_authorization, 'status', None)
+
+    def get_latest_notification_status(self, obj):
+        release = getattr(obj, 'will_content_release', None)
+        if release:
+            notification = getattr(release, 'notification', None)
+            return notification.status if notification else None
+        release = (
+            obj.allocations.select_related('release_authorization__notification')
+            .exclude(release_authorization=None)
+            .order_by('-release_authorization__authorized_at')
+            .first()
+        )
+        if not release:
+            return None
+        notification = getattr(release.release_authorization, 'notification', None)
+        return notification.status if notification else None
+
     def validate(self, attrs):
         instance = getattr(self, 'instance', None)
         if instance and instance.will.status != Will.Status.DRAFT:
             raise serializers.ValidationError('Only DRAFT wills can be updated.')
         return attrs
 
+    def validate_phone_number(self, value):
+        return ' '.join(value.strip().split())
+
 
 class CreateWillBeneficiarySerializer(serializers.Serializer):
     recipient_email = serializers.EmailField()
     full_name = serializers.CharField(max_length=200, required=False, allow_blank=True)
+    phone_number = serializers.RegexField(
+        regex=r'^\+?[0-9\s().-]{5,30}$',
+        required=False,
+        allow_blank=True,
+        max_length=30,
+    )
     relationship_type = serializers.ChoiceField(choices=WillBeneficiary.RelationshipType.choices, default=WillBeneficiary.RelationshipType.PRIMARY)
 
     def validate_recipient_email(self, value):
         return value.lower().strip()
+
+    def validate_phone_number(self, value):
+        return ' '.join(value.strip().split())
 
     def validate(self, attrs):
         request = self.context['request']
@@ -122,6 +175,7 @@ class CreateWillBeneficiarySerializer(serializers.Serializer):
             will=will,
             normalized_email=email,
             full_name=validated_data.get('full_name', ''),
+            phone_number=validated_data.get('phone_number', ''),
             relationship_type=validated_data.get('relationship_type', WillBeneficiary.RelationshipType.PRIMARY),
             status=WillBeneficiary.Status.PENDING,
         )

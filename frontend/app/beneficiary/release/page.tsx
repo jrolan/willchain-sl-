@@ -71,7 +71,7 @@ export default function BeneficiaryReleasePage() {
         setMessage(requestError.message);
         return;
       }
-      setError(requestError instanceof Error ? requestError.message : "Unable to claim this allocation.");
+      setError(requestError instanceof Error ? requestError.message : "Unable to claim these will entries.");
     } finally {
       setBusy(false);
     }
@@ -112,7 +112,7 @@ export default function BeneficiaryReleasePage() {
   }
 
   return (
-    <AuthShell eyebrow="Authorized beneficiary release" title="Your allocation is ready." description="Access is limited to the allocation linked to your verified account. The release link does not reveal will details by itself.">
+    <AuthShell eyebrow="Authorized beneficiary access" title="Your will information is ready." description="Access is limited to will entries linked to your verified beneficiary record. The release link does not reveal will details by itself.">
       {validating ? <p className="text-sm text-slate-600">Validating secure release link...</p> : null}
       {maskedEmail && <p className="mb-5 flex items-center gap-2 text-sm text-slate-600"><LockKeyhole size={15} /> Release is assigned to {maskedEmail}</p>}
       {error && <div role="alert" className="mb-5 border-l-4 border-rose-500 bg-rose-50 px-4 py-3 text-sm text-rose-800">{error}</div>}
@@ -129,7 +129,7 @@ export default function BeneficiaryReleasePage() {
                     <span>Enter the six-digit code sent to the beneficiary email address. It expires in 10 minutes.</span>
                   </p>
                   <Field label="Email verification code" required inputMode="numeric" autoComplete="one-time-code" value={identityCode} onChange={(event) => setIdentityCode(event.target.value.replace(/\D/g, "").slice(0, 6))} />
-                  <button type="submit" disabled={busy || identityCode.length !== 6} className="h-12 w-full bg-emerald-800 px-5 text-sm font-bold text-white hover:bg-emerald-900 disabled:opacity-60">{busy ? "Verifying..." : "Verify code and claim allocation"}</button>
+                  <button type="submit" disabled={busy || identityCode.length !== 6} className="h-12 w-full bg-emerald-800 px-5 text-sm font-bold text-white hover:bg-emerald-900 disabled:opacity-60">{busy ? "Verifying..." : "Verify code and continue"}</button>
                 </form>
               ) : (
                 <>
@@ -137,7 +137,7 @@ export default function BeneficiaryReleasePage() {
                     <ShieldCheck size={18} className="mt-0.5 shrink-0 text-emerald-700" />
                     <p>Signed in as <strong>{user.email}</strong>. The server will confirm that this account matches the release.</p>
                   </div>
-                  <button type="button" onClick={handleClaim} disabled={busy} className="h-12 w-full bg-emerald-800 px-5 text-sm font-bold text-white hover:bg-emerald-900 disabled:opacity-60">{busy ? "Claiming..." : "Claim authorized allocation"}</button>
+                  <button type="button" onClick={handleClaim} disabled={busy} className="h-12 w-full bg-emerald-800 px-5 text-sm font-bold text-white hover:bg-emerald-900 disabled:opacity-60">{busy ? "Claiming..." : "Claim private will access"}</button>
                 </>
               )}
             </>

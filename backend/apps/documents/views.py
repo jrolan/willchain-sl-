@@ -8,7 +8,7 @@ from rest_framework.generics import GenericAPIView
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from apps.accounts.models import User
+from apps.accounts.models import Invitation, User
 from apps.accounts.permissions import IsActiveAccount, IsAdministrator
 from apps.audit.models import AuditEvent
 from apps.wills.models import Will
@@ -38,12 +38,24 @@ class DocumentAPIView(GenericAPIView):
     def not_found():
         return Response({'error': {'code': 'NOT_FOUND', 'message': 'Document resource not found.'}}, status=status.HTTP_404_NOT_FOUND)
 
-    def get_will(self, request, *, lock=False):
+    def get_will(self, request, *, lock=False, allow_assigned_lawyer=False):
         queryset = Will.objects
         if lock:
             queryset = queryset.select_for_update()
-        will = queryset.filter(pk=self.kwargs['will_id'], owner=request.user).first()
-        if not will or request.user.role == User.Role.ADMINISTRATOR:
+        will = queryset.filter(pk=self.kwargs['will_id']).select_related('owner').first()
+        is_owner = bool(will and will.owner_id == request.user.pk)
+        is_assigned_lawyer = bool(
+            will
+            and allow_assigned_lawyer
+            and request.user.account_status == User.AccountStatus.ACTIVE
+            and Invitation.objects.filter(
+                will=will,
+                accepted_user=request.user,
+                status=Invitation.Status.ACCEPTED,
+                role=Invitation.RoleChoices.LAWYER_VERIFIER,
+            ).exists()
+        )
+        if not will or (not is_owner and not is_assigned_lawyer) or request.user.role == User.Role.ADMINISTRATOR:
             record_document_audit(
                 request=request,
                 actor=request.user,
@@ -86,7 +98,7 @@ class DocumentAPIView(GenericAPIView):
 
 class WillDocumentListCreateAPIView(DocumentAPIView):
     def get(self, request, *args, **kwargs):
-        will = self.get_will(request)
+        will = self.get_will(request, allow_assigned_lawyer=True)
         if will is None:
             return self.not_found()
         documents = WillDocument.objects.filter(
@@ -128,7 +140,7 @@ class WillDocumentListCreateAPIView(DocumentAPIView):
 
 class WillDocumentDetailAPIView(DocumentAPIView):
     def get(self, request, *args, **kwargs):
-        will = self.get_will(request)
+        will = self.get_will(request, allow_assigned_lawyer=True)
         if will is None:
             return self.not_found()
         document = self.get_document(request, will)
@@ -194,7 +206,7 @@ class WillDocumentReplaceAPIView(DocumentAPIView):
 
 class WillDocumentVersionsAPIView(DocumentAPIView):
     def get(self, request, *args, **kwargs):
-        will = self.get_will(request)
+        will = self.get_will(request, allow_assigned_lawyer=True)
         if will is None:
             return self.not_found()
         document = self.get_document(request, will, active_only=False)
@@ -207,7 +219,7 @@ class WillDocumentVersionsAPIView(DocumentAPIView):
 class WillDocumentIntegrityAPIView(DocumentAPIView):
     @transaction.atomic
     def get(self, request, *args, **kwargs):
-        will = self.get_will(request, lock=True)
+        will = self.get_will(request, lock=True, allow_assigned_lawyer=True)
         if will is None:
             return self.not_found()
         document = self.get_document(request, will, active_only=False)
@@ -243,7 +255,7 @@ class WillDocumentIntegrityAPIView(DocumentAPIView):
 
 class WillDocumentDownloadAPIView(DocumentAPIView):
     def get(self, request, *args, **kwargs):
-        will = self.get_will(request)
+        will = self.get_will(request, allow_assigned_lawyer=True)
         if will is None:
             return self.not_found()
         document = self.get_document(request, will)

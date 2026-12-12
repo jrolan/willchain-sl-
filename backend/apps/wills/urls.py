@@ -9,7 +9,9 @@ from apps.documents.views import (
     WillDocumentVersionsAPIView,
 )
 from .views import (
+    AdminWillDirectoryAPIView,
     FinalizeWillAPIView,
+    LawyerAssignedWillListAPIView,
     LawyerWillViewAPIView,
     MyWitnessAssignmentsAPIView,
     WillDetailAPIView,
@@ -21,6 +23,8 @@ app_name = 'wills'
 
 urlpatterns = [
     path('', WillListCreateAPIView.as_view(), name='will-list'),
+    path('admin/directory/', AdminWillDirectoryAPIView.as_view(), name='admin-directory'),
+    path('assigned-reviews/', LawyerAssignedWillListAPIView.as_view(), name='assigned-review-list'),
     path('<int:pk>/', WillDetailAPIView.as_view(), name='will-detail'),
     path('<int:pk>/lawyer-view/', LawyerWillViewAPIView.as_view(), name='will-lawyer-view'),
     path('<int:pk>/finalize/', FinalizeWillAPIView.as_view(), name='will-finalize'),

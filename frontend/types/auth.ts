@@ -12,6 +12,15 @@ export type AccountStatus =
   | "INACTIVE"
   | "SUSPENDED";
 
+export interface WalletStatus {
+  required: boolean;
+  linked: boolean;
+  address: string | null;
+  wallet_type: "EOA" | "ERC1271" | null;
+  chain_id: number | null;
+  recovery_pending: boolean;
+}
+
 export interface User {
   id: number;
   email: string;
@@ -22,6 +31,7 @@ export interface User {
   role: UserRole;
   account_status: AccountStatus;
   email_verified: boolean;
+  wallet_status?: WalletStatus;
   created_at: string;
   updated_at: string;
 }
@@ -66,4 +76,5 @@ export interface InvitationDetail {
   role_display: string;
   inviter_name: string;
   will_title: string | null;
+  account_exists: boolean;
 }

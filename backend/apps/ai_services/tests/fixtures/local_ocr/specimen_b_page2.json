@@ -1,0 +1,68 @@
+{
+  "lines": [
+    {
+      "box": [
+        550,
+        198,
+        935,
+        230
+      ],
+      "confidence": 0.9915,
+      "text": "Series X-XX No. 849201"
+    },
+    {
+      "box": [
+        193,
+        260,
+        858,
+        290
+      ],
+      "confidence": 0.9993,
+      "text": "MACHINE-READABLE OCR VERIFICATION ZONE (MRZ)"
+    },
+    {
+      "box": [
+        196,
+        303,
+        922,
+        323
+      ],
+      "confidence": 0.972,
+      "text": "DCSLEKING<<POPCAAN<DEVON<<<<<<<<<<<<<<<<<<<<<"
+    },
+    {
+      "box": [
+        195,
+        336,
+        922,
+        359
+      ],
+      "confidence": 0.9925,
+      "text": "DC849201<8SLE7803142M2611028<<<<<<<<<<<<<<<04"
+    },
+    {
+      "box": [
+        125,
+        1993,
+        880,
+        2016
+      ],
+      "confidence": 0.9947,
+      "text": "SPECIMEN FOR OCR VERIFICATION ONLY • SERIES X-XX NO. 849201"
+    },
+    {
+      "box": [
+        1217,
+        1992,
+        1365,
+        2020
+      ],
+      "confidence": 0.9967,
+      "text": "Page 2 of 2"
+    }
+  ],
+  "page_height": 2105,
+  "page_number": 2,
+  "page_width": 1488,
+  "synthetic_specimen": "Death Certificate OCR Verification Specimen (1).pdf"
+}

@@ -12,6 +12,7 @@ from .views import (
     BeneficiaryReleaseVerifyIdentityAPIView,
     MyBeneficiaryAllocationDetailAPIView,
     MyBeneficiaryAllocationsAPIView,
+    MyBeneficiaryWillContentAPIView,
     BeneficiaryRelationshipSelfAPIView,
     WillBeneficiaryAllocationDetailAPIView,
     WillBeneficiaryAllocationListCreateAPIView,
@@ -38,4 +39,5 @@ urlpatterns = [
     path('beneficiary-release/claim/', BeneficiaryReleaseClaimAPIView.as_view(), name='beneficiary-release-claim'),
     path('me/beneficiary-allocations/', MyBeneficiaryAllocationsAPIView.as_view(), name='my-beneficiary-allocations'),
     path('me/beneficiary-allocations/<int:pk>/', MyBeneficiaryAllocationDetailAPIView.as_view(), name='my-beneficiary-allocation-detail'),
+    path('me/will-content/', MyBeneficiaryWillContentAPIView.as_view(), name='my-beneficiary-will-content'),
 ]

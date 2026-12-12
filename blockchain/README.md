@@ -76,6 +76,50 @@ $env:RUN_HARDHAT_INTEGRATION = "1"
 
 There is no public verification API. No blockchain key or salt is sent to the frontend.
 
+## Local EIP-712 workflow registry
+
+`WillWorkflowRegistry` is separate from `WillIntegrityRegistry`. It stores opaque references, commitments, approvals, witness-set hashes, entry-scope hashes, and release state only; it never stores will content or personal information. The backend remains authoritative for case eligibility and beneficiary entry matching, and returns private beneficiary content only after verifying the exact confirmed on-chain release and scope.
+
+From `blockchain/`, compile and export the ABI, then start the local node:
+
+```powershell
+npm.cmd run sync:abi
+npm.cmd run node
+```
+
+In another terminal, deploy only to the local Hardhat chain:
+
+```powershell
+Set-Location .\blockchain
+npm.cmd run deploy:workflow:local
+```
+
+Record the printed contract address. Use the printed administrator address and its local-only Hardhat private key for `WORKFLOW_ADMIN_PRIVATE_KEY`; choose a different local account for `WORKFLOW_RELAYER_PRIVATE_KEY`, and a third separate account for the existing integrity signer. Never reuse these development keys outside the local chain. Configure `backend/.env`:
+
+```dotenv
+WORKFLOW_NETWORK_NAME=hardhat-local
+WORKFLOW_CHAIN_ID=31337
+WORKFLOW_RPC_URL=http://127.0.0.1:8545
+WORKFLOW_CONFIRMATIONS=1
+WORKFLOW_CONTRACT_ADDRESS=0x<deployed-workflow-address>
+WORKFLOW_ADMIN_PRIVATE_KEY=<local-only-admin-key>
+WORKFLOW_RELAYER_PRIVATE_KEY=<different-local-only-relayer-key>
+WORKFLOW_TRANSACTION_ENCRYPTION_KEY=
+```
+
+The empty encryption value uses a key derived from `DJANGO_SECRET_KEY` for local development. Configure a separate stable Fernet key in deployed environments. The administrator key manages signer roles, pause, and emergency revocation; the relayer key only submits user-signed actions. Django rejects reuse of either key with the other workflow key or the integrity signer.
+
+The workflow registry is not upgradeable. This version adds administrator-controlled signer revocation; deploy a fresh local registry and update `WORKFLOW_CONTRACT_ADDRESS` before testing wallet replacement. The backend refuses to complete replacement or unlinking if on-chain revocation cannot be confirmed.
+
+Apply migrations and run the transaction worker from `backend/`:
+
+```powershell
+python manage.py migrate
+python manage.py process_workflow_transactions --loop
+```
+
+The backend and frontend must use the same local chain and the wallet that signed the workflow typed data must be enrolled on chain 31337. Docker Compose starts the workflow transaction worker automatically, so `docker compose up --build` needs no separate worker terminal. For a backend run directly on the host, start `python manage.py process_workflow_transactions --loop` separately. The local workflow endpoints are under `/api/v1/workflow/`: owner will registration, lawyer case approval, witness confirmation status, beneficiary-specific release preparation/submission/revocation, case workflow status, and administrator pause/emergency revocation. A `PENDING` response is not a successful authorization; only `CONFIRMED` receipts and matching events are treated as complete. No Sepolia or mainnet deployment is part of this setup.
+
 ## Optional Sepolia
 
 Sepolia has not been deployed or verified as part of this implementation. To prepare it, configure `SEPOLIA_RPC_URL`, `DEPLOYER_PRIVATE_KEY`, and `INTEGRITY_SIGNER_ADDRESS` only in the deployment environment, then deploy with `npm.cmd run deploy:sepolia`. Configure the backend with the resulting contract address, `INTEGRITY_NETWORK_NAME=sepolia`, `INTEGRITY_CHAIN_ID=11155111`, a funded server-side `INTEGRITY_SIGNER_PRIVATE_KEY`, and an appropriate `INTEGRITY_CONFIRMATIONS` value. Never commit or paste these credentials. The backend checks the configured chain ID and leaves records pending or failed rather than claiming an anchor on the wrong network.

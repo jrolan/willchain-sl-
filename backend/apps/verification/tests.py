@@ -11,11 +11,14 @@ Covers:
 """
 
 import io
+import uuid
 import tempfile
+from types import SimpleNamespace
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
 
+from django.core import mail
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
 from django.urls import reverse
@@ -25,14 +28,14 @@ from rest_framework import status
 from rest_framework.exceptions import ValidationError
 from rest_framework.test import APITestCase
 
-from apps.accounts.models import Invitation, User
+from apps.accounts.models import Invitation, User, WalletIdentity
 from apps.audit.models import AuditEvent
 from apps.beneficiaries.models import BeneficiaryAllocation, WillBeneficiary
 from apps.wills.models import Will
 from apps.audit.models import AuditEvent
-from .models import BeneficiaryNotificationOutbox, BeneficiaryRelease, CaseEvidence, CaseStatusHistory, EligibilityAssessment, VerificationCase, WillDisclosureAuthorization
-from .services import dispatch_beneficiary_notification
-from .services import create_case, transition_case_status
+from .models import BeneficiaryNotificationOutbox, BeneficiaryRelease, CaseEvidence, CaseEvidenceReviewHistory, CaseStatusHistory, CaseWitnessConfirmation, EligibilityAssessment, VerificationCase, VerificationStatusNotificationOutbox, WillDisclosureAuthorization, WitnessConfirmationNotificationOutbox
+from .services import dispatch_beneficiary_notification, dispatch_verification_status_notification, dispatch_witness_confirmation_notification
+from .services import create_case, enqueue_verification_status_notifications, transition_case_status
 
 
 def valid_pdf_content():
@@ -63,6 +66,7 @@ class VerificationModuleTests(APITestCase):
         self.beneficiary = self.create_user('beneficiary@example.com', role=User.Role.BENEFICIARY)
         self.lawyer = self.create_user('lawyer@example.com', role=User.Role.LAWYER_VERIFIER)
         self.other_lawyer = self.create_user('other_lawyer@example.com', role=User.Role.LAWYER_VERIFIER)
+        self.witness = self.create_user('witness@example.com', role=User.Role.WITNESS)
         self.admin = self.create_user('admin@example.com', role=User.Role.ADMINISTRATOR)
         self.unrelated = self.create_user('unrelated@example.com', role=User.Role.MEMBER)
 
@@ -102,7 +106,18 @@ class VerificationModuleTests(APITestCase):
         }
         values.update(overrides)
         password = values.pop('password')
-        return User.objects.create_user(email=email, password=password, **values)
+        user = User.objects.create_user(email=email, password=password, **values)
+        if role != User.Role.ADMINISTRATOR:
+            wallet_number = getattr(self, '_wallet_number', 0) + 1
+            self._wallet_number = wallet_number
+            WalletIdentity.objects.create(
+                user=user,
+                address=f'0x{wallet_number:040x}',
+                chain_id=31337,
+                wallet_type=WalletIdentity.WalletType.EOA,
+                verified_at=timezone.now(),
+            )
+        return user
 
     # -------------------------------------------------------------------------
     # OD-1: Executor Claims and Eligibility Assessment
@@ -149,6 +164,10 @@ class VerificationModuleTests(APITestCase):
             'claimed_executor_basis': 'Sole executor',
         })
         case_id = res.data['data']['id']
+        case = VerificationCase.objects.get(pk=case_id)
+        self._evidence_on(case, evidence_type=CaseEvidence.EvidenceType.PROBATE_DOCUMENT)
+        submitted = self.client.post(reverse('verification:case-submit', kwargs={'pk': case_id}))
+        self.assertEqual(submitted.status_code, status.HTTP_200_OK)
 
         # Assign lawyer via admin
         self.client.force_authenticate(self.admin)
@@ -177,6 +196,10 @@ class VerificationModuleTests(APITestCase):
             'claimed_executor_basis': 'Purported executor',
         })
         case_id = res.data['data']['id']
+        case = VerificationCase.objects.get(pk=case_id)
+        self._evidence_on(case, evidence_type=CaseEvidence.EvidenceType.IDENTITY_DOCUMENT)
+        submitted = self.client.post(reverse('verification:case-submit', kwargs={'pk': case_id}))
+        self.assertEqual(submitted.status_code, status.HTTP_200_OK)
 
         # Assign lawyer
         self.client.force_authenticate(self.admin)
@@ -246,6 +269,47 @@ class VerificationModuleTests(APITestCase):
         })
         self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
 
+    def test_assigned_lawyer_starts_post_death_case_and_must_submit_death_certificate(self):
+        payload = {
+            'case_type': VerificationCase.CaseType.POST_DEATH_VERIFY,
+            'submission_type': VerificationCase.SubmissionType.LEGAL_VERIFIER_INITIATED,
+            'will': self.finalized_will.pk,
+        }
+        self.client.force_authenticate(self.other_lawyer)
+        denied = self.client.post(reverse('verification:case-list'), payload)
+        self.assertEqual(denied.status_code, status.HTTP_403_FORBIDDEN)
+
+        Invitation.objects.create(
+            inviter=self.owner,
+            accepted_user=self.lawyer,
+            will=self.finalized_will,
+            email=self.lawyer.email,
+            role=Invitation.RoleChoices.LAWYER_VERIFIER,
+            status=Invitation.Status.ACCEPTED,
+            accepted_at=timezone.now(),
+        )
+        self.client.force_authenticate(self.lawyer)
+        created = self.client.post(reverse('verification:case-list'), payload)
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED, created.data)
+        case_id = created.data['data']['id']
+        self.assertEqual(created.data['data']['assigned_lawyer_id'], self.lawyer.pk)
+        self.assertEqual(created.data['data']['submission_type'], VerificationCase.SubmissionType.LEGAL_VERIFIER_INITIATED)
+
+        case = VerificationCase.objects.get(pk=case_id)
+        self._evidence_on(case, evidence_type=CaseEvidence.EvidenceType.IDENTITY_DOCUMENT)
+        missing_death_certificate = self.client.post(reverse('verification:case-submit', kwargs={'pk': case_id}))
+        self.assertEqual(missing_death_certificate.status_code, status.HTTP_400_BAD_REQUEST)
+
+        self._evidence_on(case, evidence_type=CaseEvidence.EvidenceType.DEATH_CERTIFICATE)
+        submitted = self.client.post(reverse('verification:case-submit', kwargs={'pk': case_id}))
+        self.assertEqual(submitted.status_code, status.HTTP_200_OK, submitted.data)
+
+        self.client.force_authenticate(self.owner)
+        owner_cases = self.client.get(reverse('verification:case-list'))
+        self.assertIn(case_id, [item['id'] for item in owner_cases.data['data']])
+        owner_detail = self.client.get(reverse('verification:case-detail', kwargs={'pk': case_id}))
+        self.assertEqual(owner_detail.status_code, status.HTTP_200_OK)
+
     def test_pre_death_review_requires_finalized_will(self):
         self.client.force_authenticate(self.owner)
         res = self.client.post(reverse('verification:case-list'), {
@@ -270,6 +334,27 @@ class VerificationModuleTests(APITestCase):
             'will': self.finalized_will.pk,
         })
         self.assertEqual(res2.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_approved_post_death_will_cannot_create_a_second_verification_case(self):
+        VerificationCase.objects.create(
+            initiator=self.owner,
+            will=self.finalized_will,
+            case_type=VerificationCase.CaseType.POST_DEATH_VERIFY,
+            submission_type=VerificationCase.SubmissionType.LEGAL_VERIFIER_INITIATED,
+            status=VerificationCase.Status.APPROVED,
+            assigned_lawyer=self.lawyer,
+        )
+        self.client.force_authenticate(self.lawyer)
+        response = self.client.post(reverse('verification:case-list'), {
+            'case_type': VerificationCase.CaseType.POST_DEATH_VERIFY,
+            'submission_type': VerificationCase.SubmissionType.LEGAL_VERIFIER_INITIATED,
+            'will': self.finalized_will.pk,
+        })
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn(
+            'already been approved',
+            str(response.data),
+        )
 
     def test_lawyer_assignment_does_not_expose_will_title_or_content(self):
         self.client.force_authenticate(self.owner)
@@ -330,7 +415,7 @@ class VerificationModuleTests(APITestCase):
         self.assertNotIn('content', case_detail.data['data'])
         self.assertNotIn('title', case_detail.data['data'])
         will_response = self.client.get(reverse('wills:will-lawyer-view', args=[self.finalized_will.pk]))
-        self.assertEqual(will_response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(will_response.status_code, status.HTTP_200_OK)
 
         self.client.force_authenticate(self.owner)
         disclosure_response = self.client.post(
@@ -469,6 +554,151 @@ class VerificationModuleTests(APITestCase):
         sub_res = self.client.post(sub_url)
         self.assertEqual(sub_res.status_code, status.HTTP_400_BAD_REQUEST)
 
+    def test_post_death_review_cannot_begin_before_evidence_submission(self):
+        case = VerificationCase.objects.create(
+            initiator=self.beneficiary,
+            will=self.finalized_will,
+            case_type=VerificationCase.CaseType.POST_DEATH_VERIFY,
+            submission_type=VerificationCase.SubmissionType.BENEFICIARY_CLAIM,
+            status=VerificationCase.Status.OPEN,
+            assigned_lawyer=self.lawyer,
+        )
+        self._evidence_on(case, evidence_type=CaseEvidence.EvidenceType.DEATH_CERTIFICATE)
+        self.client.force_authenticate(self.lawyer)
+
+        response = self.client.post(reverse('verification:case-begin-review', kwargs={'pk': case.pk}))
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        case.refresh_from_db()
+        self.assertEqual(case.status, VerificationCase.Status.OPEN)
+
+    def test_submit_records_timestamp_and_is_idempotent(self):
+        case = VerificationCase.objects.create(
+            initiator=self.beneficiary,
+            will=self.finalized_will,
+            case_type=VerificationCase.CaseType.POST_DEATH_VERIFY,
+            submission_type=VerificationCase.SubmissionType.BENEFICIARY_CLAIM,
+            status=VerificationCase.Status.OPEN,
+        )
+        self._evidence_on(case, evidence_type=CaseEvidence.EvidenceType.DEATH_CERTIFICATE)
+        self.client.force_authenticate(self.beneficiary)
+        url = reverse('verification:case-submit', kwargs={'pk': case.pk})
+
+        first = self.client.post(url)
+        second = self.client.post(url)
+
+        self.assertEqual(first.status_code, status.HTTP_200_OK)
+        self.assertEqual(second.status_code, status.HTTP_200_OK)
+        case.refresh_from_db()
+        self.assertIsNotNone(case.submitted_at)
+        self.assertEqual(
+            AuditEvent.objects.filter(
+                event_type=AuditEvent.EventType.VERIFICATION_CASE_SUBMITTED,
+                details__case_id=case.pk,
+            ).count(),
+            1,
+        )
+
+    def test_evidence_review_reasons_and_approval_gate(self):
+        case = self._make_post_death_case()
+        evidence = case.evidence.get()
+        self.client.force_authenticate(self.lawyer)
+        self.assertEqual(
+            self.client.post(reverse('verification:case-begin-review', kwargs={'pk': case.pk})).status_code,
+            status.HTTP_200_OK,
+        )
+        review_url = reverse('verification:case-evidence-review', kwargs={'pk': case.pk, 'evidence_pk': evidence.pk})
+
+        missing_reason = self.client.post(review_url, {'review_status': CaseEvidence.ReviewStatus.REJECTED})
+        self.assertEqual(missing_reason.status_code, status.HTTP_400_BAD_REQUEST)
+        not_reviewed = self.client.post(
+            reverse('verification:case-decision', kwargs={'pk': case.pk}),
+            {'decision': VerificationCase.Status.APPROVED, 'notes': 'Reviewed the submitted case.'},
+        )
+        self.assertEqual(not_reviewed.status_code, status.HTTP_400_BAD_REQUEST)
+
+        accepted = self.client.post(review_url, {'review_status': CaseEvidence.ReviewStatus.ACCEPTED})
+        self.assertEqual(accepted.status_code, status.HTTP_200_OK)
+        evidence.refresh_from_db()
+        self.assertEqual(evidence.reviewed_by, self.lawyer)
+        self.assertEqual(evidence.review_status, CaseEvidence.ReviewStatus.ACCEPTED)
+        self.assertEqual(CaseEvidenceReviewHistory.objects.filter(evidence=evidence).count(), 1)
+
+    @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+    def test_approval_requests_each_accepted_witness_once(self):
+        case = self._make_post_death_case()
+        evidence = case.evidence.get()
+        invitation = self.create_accepted_witness_invitation()
+        self.client.force_authenticate(self.lawyer)
+        self.client.post(reverse('verification:case-begin-review', kwargs={'pk': case.pk}))
+        self.client.post(
+            reverse('verification:case-evidence-review', kwargs={'pk': case.pk, 'evidence_pk': evidence.pk}),
+            {'review_status': CaseEvidence.ReviewStatus.ACCEPTED},
+        )
+
+        with self.captureOnCommitCallbacks(execute=True):
+            decision = self.client.post(
+                reverse('verification:case-decision', kwargs={'pk': case.pk}),
+                {'decision': VerificationCase.Status.APPROVED, 'notes': 'Evidence reviewed and accepted.'},
+            )
+
+        self.assertEqual(decision.status_code, status.HTTP_200_OK, decision.data)
+        confirmation = CaseWitnessConfirmation.objects.get(case=case, invitation=invitation)
+        self.assertEqual(confirmation.status, CaseWitnessConfirmation.Status.PENDING)
+        self.assertEqual(WitnessConfirmationNotificationOutbox.objects.filter(confirmation=confirmation).count(), 1)
+        self.assertTrue(AuditEvent.objects.filter(
+            event_type=AuditEvent.EventType.VERIFICATION_DECISION_RECORDED,
+            details__case_id=case.pk,
+        ).exists())
+
+    def test_witness_can_respond_only_to_own_post_death_confirmation(self):
+        case = self._create_approved_post_death_case()
+        confirmation = CaseWitnessConfirmation.objects.get(case=case)
+        confirmation.status = CaseWitnessConfirmation.Status.PENDING
+        confirmation.statement = ''
+        confirmation.responded_at = None
+        confirmation.save(update_fields=['status', 'statement', 'responded_at'])
+        self.client.force_authenticate(self.witness)
+
+        def submit_signed_confirmation(*args, **kwargs):
+            confirmation.status = CaseWitnessConfirmation.Status.CONFIRMED
+            confirmation.responded_at = timezone.now()
+            confirmation.statement = kwargs['statement']
+            confirmation.save(update_fields=['status', 'responded_at', 'statement'])
+            return SimpleNamespace(
+                status='CONFIRMED',
+                transaction_hash='0x' + 'ab' * 32,
+                confirmations=1,
+            )
+
+        with patch(
+            'apps.verification.views.submit_witness_confirmation',
+            side_effect=submit_signed_confirmation,
+        ):
+            response = self.client.post(
+                reverse('verification:witness-confirmation-response', kwargs={'pk': confirmation.pk}),
+                {
+                    'decision': CaseWitnessConfirmation.Status.CONFIRMED,
+                    'statement': 'I witnessed the owner signing the will.',
+                    'signature': '0x' + 'ab' * 65,
+                    'nonce': 0,
+                    'deadline': int((timezone.now() + timedelta(minutes=10)).timestamp()),
+                },
+                format='json',
+            )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        confirmation.refresh_from_db()
+        self.assertEqual(confirmation.status, CaseWitnessConfirmation.Status.CONFIRMED)
+        self.assertIsNotNone(confirmation.responded_at)
+
+        self.client.force_authenticate(self.other_lawyer)
+        denied = self.client.post(
+            reverse('verification:witness-confirmation-response', kwargs={'pk': confirmation.pk}),
+            {'decision': CaseWitnessConfirmation.Status.CONFIRMED},
+            format='json',
+        )
+        self.assertEqual(denied.status_code, status.HTTP_404_NOT_FOUND)
+
     def test_sufficiency_flag_set_by_lawyer_only(self):
         case = VerificationCase.objects.create(
             initiator=self.beneficiary,
@@ -516,6 +746,7 @@ class VerificationModuleTests(APITestCase):
             status=VerificationCase.Status.INFORMATION_REQUIRED,
             assigned_lawyer=self.lawyer,
         )
+        self._evidence_on(case, evidence_type=CaseEvidence.EvidenceType.DEATH_CERTIFICATE)
         self.client.force_authenticate(self.beneficiary)
         url = reverse('verification:case-resubmit', kwargs={'pk': case.pk})
         res = self.client.post(url)
@@ -777,7 +1008,26 @@ class VerificationModuleTests(APITestCase):
             actor=lawyer or self.lawyer,
             notes='Approved.',
         )
+        invitation = self.create_accepted_witness_invitation()
+        CaseWitnessConfirmation.objects.create(
+            case=case,
+            invitation=invitation,
+            witness=self.witness,
+            status=CaseWitnessConfirmation.Status.CONFIRMED,
+            responded_at=timezone.now(),
+        )
         return case
+
+    def create_accepted_witness_invitation(self):
+        return Invitation.objects.create(
+            inviter=self.owner,
+            accepted_user=self.witness,
+            will=self.finalized_will,
+            email=self.witness.email,
+            role=Invitation.RoleChoices.WITNESS,
+            status=Invitation.Status.ACCEPTED,
+            accepted_at=timezone.now(),
+        )
 
     def _status_url(self, will=None):
         return reverse('verification:will-verification-status', kwargs={'will_pk': (will or self.finalized_will).pk})
@@ -858,7 +1108,52 @@ class VerificationModuleTests(APITestCase):
             format='json',
         )
 
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.status_code, status.HTTP_410_GONE)
+        self.assertEqual(response.data['error']['code'], 'ALLOCATION_WORKFLOW_RETIRED')
+        self.assertFalse(BeneficiaryRelease.objects.filter(allocation=allocation).exists())
+
+    def test_legacy_allocation_release_endpoint_is_retired(self):
+        case = self._create_approved_post_death_case()
+        allocation = BeneficiaryAllocation.objects.create(
+            beneficiary=self.beneficiary_rel,
+            allocation_type=BeneficiaryAllocation.AllocationType.SPECIFIC_ITEM,
+            description='Verified gift',
+            review_status=BeneficiaryAllocation.ReviewStatus.VERIFIED,
+            reviewed_by=self.lawyer,
+            reviewed_case=case,
+            reviewed_at=timezone.now(),
+        )
+        release_url = reverse('verification:case-authorize-release', kwargs={'pk': case.pk})
+        self.client.force_authenticate(self.lawyer)
+        blocked = self.client.post(release_url, {'allocation_ids': [allocation.pk]}, format='json')
+        self.assertEqual(blocked.status_code, status.HTTP_410_GONE)
+        self.assertFalse(BeneficiaryRelease.objects.filter(allocation=allocation).exists())
+
+    def test_release_requires_at_least_one_accepted_witness(self):
+        case = VerificationCase.objects.create(
+            initiator=self.owner,
+            will=self.finalized_will,
+            case_type=VerificationCase.CaseType.POST_DEATH_VERIFY,
+            submission_type=VerificationCase.SubmissionType.BENEFICIARY_CLAIM,
+            status=VerificationCase.Status.APPROVED,
+            assigned_lawyer=self.lawyer,
+        )
+        allocation = BeneficiaryAllocation.objects.create(
+            beneficiary=self.beneficiary_rel,
+            allocation_type=BeneficiaryAllocation.AllocationType.SPECIFIC_ITEM,
+            description='Gift without witness assignment',
+            review_status=BeneficiaryAllocation.ReviewStatus.VERIFIED,
+            reviewed_by=self.lawyer,
+            reviewed_case=case,
+            reviewed_at=timezone.now(),
+        )
+        self.client.force_authenticate(self.lawyer)
+        response = self.client.post(
+            reverse('verification:case-authorize-release', kwargs={'pk': case.pk}),
+            {'allocation_ids': [allocation.pk]},
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_410_GONE)
         self.assertFalse(BeneficiaryRelease.objects.filter(allocation=allocation).exists())
 
     def test_assigned_lawyer_allocation_review_is_bound_to_case(self):
@@ -877,12 +1172,12 @@ class VerificationModuleTests(APITestCase):
             format='json',
         )
 
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.status_code, status.HTTP_410_GONE)
         allocation.refresh_from_db()
-        self.assertEqual(allocation.review_status, BeneficiaryAllocation.ReviewStatus.VERIFIED)
-        self.assertEqual(allocation.reviewed_case, case)
-        self.assertEqual(allocation.reviewed_by, self.lawyer)
-        self.assertIsNotNone(allocation.reviewed_at)
+        self.assertEqual(allocation.review_status, BeneficiaryAllocation.ReviewStatus.PENDING)
+        self.assertIsNone(allocation.reviewed_case)
+        self.assertIsNone(allocation.reviewed_by)
+        self.assertIsNone(allocation.reviewed_at)
 
     @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
     def test_release_is_explicit_per_allocation_and_idempotent(self):
@@ -898,23 +1193,10 @@ class VerificationModuleTests(APITestCase):
             reviewed_at=timezone.now(),
         )
         url = reverse('verification:case-authorize-release', kwargs={'pk': case.pk})
-        self.client.force_authenticate(self.admin)
-        denied = self.client.post(url, {'allocation_ids': [allocation.pk]}, format='json')
-        self.assertEqual(denied.status_code, status.HTTP_403_FORBIDDEN)
-
         self.client.force_authenticate(self.lawyer)
-        with self.captureOnCommitCallbacks(execute=True):
-            first = self.client.post(url, {'allocation_ids': [allocation.pk]}, format='json')
-        second = self.client.post(url, {'allocation_ids': [allocation.pk]}, format='json')
-
-        self.assertEqual(first.status_code, status.HTTP_200_OK)
-        self.assertEqual(second.status_code, status.HTTP_200_OK)
-        self.assertEqual(BeneficiaryRelease.objects.filter(allocation=allocation).count(), 1)
-        self.assertEqual(BeneficiaryNotificationOutbox.objects.filter(release__allocation=allocation).count(), 1)
-        release = BeneficiaryRelease.objects.get(allocation=allocation)
-        self.assertEqual(release.status, BeneficiaryRelease.Status.AUTHORIZED)
-        self.assertIsNotNone(release.access_token_hash)
-        self.assertTrue(AuditEvent.objects.filter(event_type=AuditEvent.EventType.BENEFICIARY_RELEASE_AUTHORIZED).exists())
+        response = self.client.post(url, {'allocation_ids': [allocation.pk]}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_410_GONE)
+        self.assertFalse(BeneficiaryRelease.objects.filter(allocation=allocation).exists())
 
     @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
     def test_failed_release_email_can_be_retried_without_reversing_release(self):
@@ -928,14 +1210,17 @@ class VerificationModuleTests(APITestCase):
             reviewed_case=case,
             reviewed_at=timezone.now(),
         )
-        self.client.force_authenticate(self.lawyer)
-        response = self.client.post(
-            reverse('verification:case-authorize-release', kwargs={'pk': case.pk}),
-            {'allocation_ids': [allocation.pk]},
-            format='json',
+        release = BeneficiaryRelease.objects.create(
+            case=case,
+            allocation=allocation,
+            authorized_by=self.lawyer,
+            status=BeneficiaryRelease.Status.AUTHORIZED,
         )
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        outbox = BeneficiaryNotificationOutbox.objects.get(release__allocation=allocation)
+        outbox = BeneficiaryNotificationOutbox.objects.create(
+            release=release,
+            recipient_email=self.beneficiary_rel.normalized_email,
+            available_at=timezone.now(),
+        )
 
         with patch('apps.verification.services.send_mail', side_effect=RuntimeError('mail unavailable')):
             self.assertFalse(dispatch_beneficiary_notification(outbox.pk))
@@ -956,19 +1241,257 @@ class VerificationModuleTests(APITestCase):
         self.assertEqual(send_mail.call_count, 1)
         self.assertNotIn('Family land', send_mail.call_args.args[1])
 
+    def _set_named_will_gifts(self):
+        self.finalized_will.content = {
+            'beneficiaries': [
+                {'full_name': 'Test User', 'relationship': 'Child', 'notes': 'Private note', 'contact': 'do-not-return@example.com'},
+                {'full_name': 'Second User', 'relationship': 'Sibling'},
+            ],
+            'gifts': [
+                {'beneficiary_name': 'Test User', 'description': 'Family land', 'conditions': 'Maintain the home.'},
+                {'beneficiary_name': 'Second User', 'description': 'Farm equipment'},
+            ],
+            'residual_estate': 'Do not expose this shared text.',
+        }
+        self.finalized_will.save(update_fields=['content', 'updated_at'])
+        self.beneficiary_rel.full_name = 'Test User'
+        self.beneficiary_rel.identity_verification_status = WillBeneficiary.IdentityVerificationStatus.VERIFIED
+        self.beneficiary_rel.save(update_fields=['full_name', 'identity_verification_status', 'updated_at'])
+        second_user = self.create_user('second-beneficiary@example.com', role=User.Role.BENEFICIARY)
+        second_relationship = WillBeneficiary.objects.create(
+            will=self.finalized_will,
+            beneficiary_user=second_user,
+            normalized_email=second_user.email,
+            full_name='Second User',
+            status=WillBeneficiary.Status.ACTIVE,
+            identity_verification_status=WillBeneficiary.IdentityVerificationStatus.VERIFIED,
+        )
+        return second_user, second_relationship
+
+    def test_administrator_cannot_view_private_beneficiary_will_entries(self):
+        case = self._create_approved_post_death_case()
+        self.client.force_authenticate(self.admin)
+        response = self.client.get(
+            reverse('verification:case-beneficiary-will-content', kwargs={'pk': case.pk}),
+        )
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+    def test_named_entry_review_does_not_create_database_only_release(self):
+        _, second_relationship = self._set_named_will_gifts()
+        case = self._create_approved_post_death_case()
+        list_url = reverse('verification:case-beneficiary-will-content', kwargs={'pk': case.pk})
+        self.client.force_authenticate(self.lawyer)
+        review_entries = self.client.get(list_url)
+        self.assertEqual(review_entries.status_code, status.HTTP_200_OK)
+        first_entry = next(item for item in review_entries.data['data'] if item['beneficiary_id'] == self.beneficiary_rel.pk)
+        self.assertEqual([gift['description'] for gift in first_entry['gifts']], ['Family land'])
+        self.assertNotIn('contact', first_entry['beneficiary_entries'][0])
+        self.assertNotIn('residual_estate', str(review_entries.data))
+
+        authorize_url = reverse('verification:case-authorize-will-content-release', kwargs={'pk': case.pk})
+        blocked = self.client.post(authorize_url, {'beneficiary_ids': [self.beneficiary_rel.pk]}, format='json')
+        self.assertEqual(blocked.status_code, status.HTTP_410_GONE)
+        self.assertEqual(blocked.data['error']['code'], 'WORKFLOW_SIGNATURE_REQUIRED')
+        self.assertFalse(BeneficiaryRelease.objects.filter(beneficiary=self.beneficiary_rel).exists())
+
+        review_url = reverse(
+            'verification:case-beneficiary-will-content-review',
+            kwargs={'pk': case.pk, 'beneficiary_pk': self.beneficiary_rel.pk},
+        )
+        second_review_url = reverse(
+            'verification:case-beneficiary-will-content-review',
+            kwargs={'pk': case.pk, 'beneficiary_pk': second_relationship.pk},
+        )
+        self.assertEqual(self.client.post(review_url, {'review_status': 'VERIFIED'}, format='json').status_code, status.HTTP_200_OK)
+        self.assertEqual(self.client.post(second_review_url, {'review_status': 'VERIFIED'}, format='json').status_code, status.HTTP_200_OK)
+
+        still_blocked = self.client.post(
+            authorize_url,
+            {'beneficiary_ids': [self.beneficiary_rel.pk, second_relationship.pk]},
+            format='json',
+        )
+        self.assertEqual(still_blocked.status_code, status.HTTP_410_GONE)
+        self.assertFalse(BeneficiaryRelease.objects.filter(beneficiary__in=[self.beneficiary_rel, second_relationship]).exists())
+
+        self.client.force_authenticate(self.beneficiary)
+        beneficiary_entries = self.client.get(reverse('beneficiaries:my-beneficiary-will-content'))
+        self.assertEqual(beneficiary_entries.status_code, status.HTTP_200_OK)
+        self.assertEqual(beneficiary_entries.data['data'], [])
+
+    def test_duplicate_beneficiary_names_are_blocked_from_will_entry_release(self):
+        self._set_named_will_gifts()
+        duplicate = WillBeneficiary.objects.create(
+            will=self.finalized_will,
+            normalized_email='duplicate-beneficiary@example.com',
+            full_name=' Test   User ',
+            status=WillBeneficiary.Status.PENDING,
+        )
+        case = self._create_approved_post_death_case()
+        self.client.force_authenticate(self.lawyer)
+        listed = self.client.get(reverse('verification:case-beneficiary-will-content', kwargs={'pk': case.pk}))
+        beneficiary_entry = next(item for item in listed.data['data'] if item['beneficiary_id'] == self.beneficiary_rel.pk)
+        self.assertFalse(beneficiary_entry['eligible'])
+        self.assertIn('More than one', beneficiary_entry['reason'])
+
+        response = self.client.post(
+            reverse(
+                'verification:case-beneficiary-will-content-review',
+                kwargs={'pk': case.pk, 'beneficiary_pk': duplicate.pk},
+            ),
+            {'review_status': 'VERIFIED'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(BeneficiaryRelease.objects.filter(beneficiary=duplicate).exists())
+
+    def test_legacy_release_endpoint_cannot_bypass_workflow_signature(self):
+        self._set_named_will_gifts()
+        case = VerificationCase.objects.create(
+            initiator=self.beneficiary,
+            will=self.finalized_will,
+            case_type=VerificationCase.CaseType.POST_DEATH_VERIFY,
+            submission_type=VerificationCase.SubmissionType.BENEFICIARY_CLAIM,
+            status=VerificationCase.Status.APPROVED,
+            assigned_lawyer=self.lawyer,
+        )
+        self.beneficiary_rel.will_entry_review_status = WillBeneficiary.WillEntryReviewStatus.VERIFIED
+        self.beneficiary_rel.will_entry_reviewed_by = self.lawyer
+        self.beneficiary_rel.will_entry_reviewed_case = case
+        self.beneficiary_rel.will_entry_reviewed_at = timezone.now()
+        self.beneficiary_rel.save(update_fields=[
+            'will_entry_review_status',
+            'will_entry_reviewed_by',
+            'will_entry_reviewed_case',
+            'will_entry_reviewed_at',
+            'updated_at',
+        ])
+
+        self.client.force_authenticate(self.lawyer)
+        response = self.client.post(
+            reverse('verification:case-authorize-will-content-release', kwargs={'pk': case.pk}),
+            {'beneficiary_ids': [self.beneficiary_rel.pk]},
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_410_GONE)
+        self.assertEqual(response.data['error']['code'], 'WORKFLOW_SIGNATURE_REQUIRED')
+        self.assertFalse(BeneficiaryRelease.objects.filter(beneficiary=self.beneficiary_rel).exists())
+
+    @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+    def test_verification_status_updates_notify_each_beneficiary_without_granting_access(self):
+        second_relationship = WillBeneficiary.objects.create(
+            will=self.finalized_will,
+            normalized_email='second-beneficiary@example.test',
+            full_name='Second Beneficiary',
+            phone_number='+232 77 123 456',
+            status=WillBeneficiary.Status.PENDING,
+        )
+        case = VerificationCase.objects.create(
+            case_type=VerificationCase.CaseType.POST_DEATH_VERIFY,
+            submission_type=VerificationCase.SubmissionType.BENEFICIARY_CLAIM,
+            status=VerificationCase.Status.OPEN,
+            will=self.finalized_will,
+            initiator=self.beneficiary,
+            assigned_lawyer=self.lawyer,
+        )
+
+        with self.captureOnCommitCallbacks(execute=True):
+            transition_case_status(case, VerificationCase.Status.UNDER_REVIEW, self.lawyer)
+
+        self.assertEqual(len(mail.outbox), 2)
+        outboxes = VerificationStatusNotificationOutbox.objects.filter(case=case).order_by('recipient_email')
+        self.assertEqual(outboxes.count(), 2)
+        self.assertEqual(
+            list(outboxes.values_list('recipient_email', flat=True)),
+            ['beneficiary@example.com', 'second-beneficiary@example.test'],
+        )
+        for message in mail.outbox:
+            self.assertIn('under review', message.body.lower())
+            self.assertIn('does not grant access', message.body.lower())
+            self.assertNotIn('Confidential will content.', message.body)
+            if message.to == ['beneficiary@example.com']:
+                self.assertNotIn('Second Beneficiary', message.body)
+        self.assertFalse(BeneficiaryRelease.objects.filter(case=case).exists())
+        self.assertEqual(second_relationship.phone_number, '+232 77 123 456')
+
+        enqueue_verification_status_notifications(case)
+        self.assertEqual(VerificationStatusNotificationOutbox.objects.filter(case=case).count(), 2)
+
+    @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+    def test_verification_status_notification_retries_delivery_failures(self):
+        case = VerificationCase.objects.create(
+            case_type=VerificationCase.CaseType.POST_DEATH_VERIFY,
+            submission_type=VerificationCase.SubmissionType.BENEFICIARY_CLAIM,
+            status=VerificationCase.Status.OPEN,
+            will=self.finalized_will,
+            initiator=self.beneficiary,
+            assigned_lawyer=self.lawyer,
+        )
+        with self.captureOnCommitCallbacks(execute=False):
+            transition_case_status(case, VerificationCase.Status.UNDER_REVIEW, self.lawyer)
+        outbox = VerificationStatusNotificationOutbox.objects.get(
+            case=case,
+            beneficiary=self.beneficiary_rel,
+        )
+
+        with patch('apps.verification.services.send_mail', side_effect=RuntimeError('mail unavailable')):
+            self.assertFalse(dispatch_verification_status_notification(outbox.pk))
+        outbox.refresh_from_db()
+        self.assertEqual(outbox.status, VerificationStatusNotificationOutbox.Status.FAILED)
+        self.assertEqual(outbox.attempt_count, 1)
+        self.assertIsNone(outbox.delivered_at)
+
+        VerificationStatusNotificationOutbox.objects.filter(pk=outbox.pk).update(
+            available_at=timezone.now() - timedelta(minutes=1),
+        )
+        with patch('apps.verification.services.send_mail', return_value=1) as send_mail:
+            self.assertTrue(dispatch_verification_status_notification(outbox.pk))
+        outbox.refresh_from_db()
+        self.assertEqual(outbox.status, VerificationStatusNotificationOutbox.Status.DELIVERED)
+        self.assertEqual(outbox.attempt_count, 2)
+        self.assertIsNotNone(outbox.delivered_at)
+        self.assertEqual(send_mail.call_args.args[3], ['beneficiary@example.com'])
+
+    def test_draft_will_does_not_emit_verification_status_notifications(self):
+        relationship = WillBeneficiary.objects.create(
+            will=self.draft_will,
+            normalized_email='draft-beneficiary@example.test',
+            status=WillBeneficiary.Status.PENDING,
+        )
+        case = VerificationCase.objects.create(
+            case_type=VerificationCase.CaseType.PRE_DEATH_REVIEW,
+            submission_type=VerificationCase.SubmissionType.OWNER_INITIATED,
+            status=VerificationCase.Status.OPEN,
+            will=self.draft_will,
+            initiator=self.owner,
+            assigned_lawyer=self.lawyer,
+        )
+
+        transition_case_status(case, VerificationCase.Status.UNDER_REVIEW, self.lawyer)
+
+        self.assertFalse(
+            VerificationStatusNotificationOutbox.objects.filter(
+                case=case,
+                beneficiary=relationship,
+            ).exists()
+        )
+
     # -------------------------------------------------------------------------
     # Phase 3: Service authorization and object-level access audit
     # -------------------------------------------------------------------------
 
     def _make_post_death_case(self, initiator=None, lawyer=None):
-        return VerificationCase.objects.create(
+        case = VerificationCase.objects.create(
             initiator=initiator or self.beneficiary,
             will=self.finalized_will,
             case_type=VerificationCase.CaseType.POST_DEATH_VERIFY,
             submission_type=VerificationCase.SubmissionType.BENEFICIARY_CLAIM,
             status=VerificationCase.Status.OPEN,
             assigned_lawyer=lawyer or self.lawyer,
+            submitted_at=timezone.now(),
         )
+        self._evidence_on(case, evidence_type=CaseEvidence.EvidenceType.DEATH_CERTIFICATE)
+        return case
 
     def _make_pre_death_case(self, lawyer=None):
         return VerificationCase.objects.create(
@@ -987,7 +1510,7 @@ class VerificationModuleTests(APITestCase):
             uploaded_by=uploaded_by or case.initiator,
             evidence_type=evidence_type,
             original_filename=filename,
-            storage_key='c' * 64 + '.pdf',
+            storage_key=uuid.uuid4().hex * 2 + '.pdf',
             media_type='application/pdf',
             file_size=1024,
             checksum_sha256='d' * 64,
@@ -1239,7 +1762,7 @@ class VerificationModuleTests(APITestCase):
     def _make_executor_case(self, initiator=None, lawyer=None, will=None,
                             status=VerificationCase.Status.INFORMATION_REQUIRED,
                             basis='Named executor in test will clause 4.'):
-        return VerificationCase.objects.create(
+        case = VerificationCase.objects.create(
             initiator=initiator or self.unrelated,
             will=will,
             case_type=VerificationCase.CaseType.POST_DEATH_VERIFY,
@@ -1248,6 +1771,8 @@ class VerificationModuleTests(APITestCase):
             assigned_lawyer=lawyer or self.lawyer,
             claimed_executor_basis=basis,
         )
+        self._evidence_on(case, evidence_type=CaseEvidence.EvidenceType.IDENTITY_DOCUMENT)
+        return case
 
     def _resubmit(self, case, actor):
         self.client.force_authenticate(actor)

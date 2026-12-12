@@ -9,7 +9,7 @@ type AuthContextValue = {
   user: User | null;
   busy: boolean;
   initialLoading: boolean;
-  signIn: (email: string, password: string) => Promise<void>;
+  signIn: (email: string, password: string, invitationToken?: string) => Promise<void>;
   signInWithGoogle: (idToken: string) => Promise<void>;
   signUp: (payload: Record<string, string>) => Promise<void>;
   signOut: () => Promise<void>;
@@ -58,10 +58,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  async function signIn(email: string, password: string) {
+  async function signIn(email: string, password: string, invitationToken?: string) {
     setBusy(true);
     try {
-      setUser(await login(email, password));
+      setUser(await login(email, password, invitationToken));
     } finally {
       setBusy(false);
     }

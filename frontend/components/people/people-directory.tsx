@@ -107,12 +107,8 @@ export function PeopleDirectory({ category }: { category: PeopleCategory }) {
         if (category === "beneficiaries") {
           const willsResponse = await getWills();
           const groups = await Promise.all(willsResponse.data.map(async (will) => {
-            try {
-              const response = await getWillBeneficiaries(will.id);
-              return response.data.map((relationship) => ({ ...relationship, will_title: will.title }));
-            } catch {
-              return [];
-            }
+            const response = await getWillBeneficiaries(will.id);
+            return response.data.map((relationship) => ({ ...relationship, will_title: will.title }));
           }));
           if (current) setBeneficiaries(groups.flat());
         } else {
@@ -151,7 +147,13 @@ export function PeopleDirectory({ category }: { category: PeopleCategory }) {
         <section className="dashboard-directory-list" aria-label={config.title}>
           <div className="dashboard-directory-list-heading"><h2>{config.title}</h2><span>{peopleCount}</span></div>
           {error && <p className="dashboard-people-empty" role="alert">{error}</p>}
-          {loading ? <p className="dashboard-people-empty">Loading {category}...</p> : category === "beneficiaries" ? beneficiaries.length === 0 ? <p className="dashboard-people-empty">No beneficiaries have been added to your wills yet.</p> : <div className="dashboard-person-grid">{beneficiaries.map((relationship) => <BeneficiaryCard key={`${relationship.will}-${relationship.id}`} relationship={relationship} />)}</div> : invitations.length === 0 ? <p className="dashboard-people-empty">No {category} have been invited yet.</p> : <div className="dashboard-person-grid">{invitations.map((invitation) => <RoleInvitationCard key={invitation.id} invitation={invitation} />)}</div>}
+          {loading ? <p className="dashboard-people-empty">Loading {category}...</p> : category === "beneficiaries" ? beneficiaries.length === 0 ? (
+            <div className="dashboard-people-empty">
+              <p>No beneficiary contact records have been added yet.</p>
+              <p>Names entered in a will draft are separate from recipient records. Add each person&apos;s email in the will&apos;s Beneficiaries section.</p>
+              <Link className="mt-3 inline-flex font-semibold text-[#1261cb]" href="/dashboard/wills">Open will drafts to add beneficiary contacts</Link>
+            </div>
+          ) : <div className="dashboard-person-grid">{beneficiaries.map((relationship) => <BeneficiaryCard key={`${relationship.will}-${relationship.id}`} relationship={relationship} />)}</div> : invitations.length === 0 ? <p className="dashboard-people-empty">No {category} have been invited yet.</p> : <div className="dashboard-person-grid">{invitations.map((invitation) => <RoleInvitationCard key={invitation.id} invitation={invitation} />)}</div>}
         </section>
       </section>
     </div>

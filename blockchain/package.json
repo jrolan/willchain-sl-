@@ -7,6 +7,7 @@
     "test": "hardhat test",
     "node": "hardhat node",
     "deploy:local": "hardhat run scripts/deploy.js --network localhost",
+    "deploy:workflow:local": "hardhat run scripts/deploy-workflow.js --network localhost",
     "deploy:sepolia": "hardhat run scripts/deploy.js --network sepolia",
     "sync:abi": "hardhat compile && node scripts/export-abi.js"
   },

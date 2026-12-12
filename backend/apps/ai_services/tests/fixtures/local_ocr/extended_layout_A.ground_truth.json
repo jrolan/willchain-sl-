@@ -1,0 +1,31 @@
+{
+  "layout_id": "A",
+  "description": "Two-column reading order with relocated inline fields.",
+  "pdf": "extended_layout_A.pdf",
+  "pages": 2,
+  "synthetic_marking": "SYNTHETIC TEST DOCUMENT - NOT OFFICIAL",
+  "ground_truth": {
+    "deceased_name": "Amina Synthetic Boreh",
+    "deceased_first_name": "Amina",
+    "deceased_middle_name": "Synthetic",
+    "deceased_last_name": "Boreh",
+    "date_of_birth": "21 June 1982",
+    "date_of_death": "03 November 2026",
+    "gender": "FEMALE",
+    "age_at_death": "44",
+    "place_of_death": "Lungi",
+    "place_of_death_components": {
+      "country_state": "Sierra Leone",
+      "region": "Northern Province",
+      "district": "Bombali",
+      "city": "Lungi"
+    },
+    "entry_number": "640127",
+    "entry_date": "18 November 2026",
+    "certificate_reference_number": "AX-2026-0001",
+    "issue_date": "19 November 2026",
+    "issuing_authority": "Civil Registry Test Office - Northern District"
+  },
+  "omitted": [],
+  "ambiguous": []
+}

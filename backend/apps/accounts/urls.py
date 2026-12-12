@@ -8,6 +8,8 @@ from .views import (
     GoogleLoginView,
     GoogleUnlinkView,
     InvitationListView,
+    InvitationResendView,
+    InvitationRevokeView,
     LoginView,
     LogoutView,
     MyCollaborationsView,
@@ -16,6 +18,11 @@ from .views import (
     RegisterView,
     ResetPasswordView,
     VerifyEmailView,
+    WalletChallengeView,
+    WalletRecoveryRequestView,
+    WalletRecoveryReviewView,
+    WalletStatusView,
+    WalletVerifyView,
 )
 
 app_name = 'accounts'
@@ -26,6 +33,11 @@ urlpatterns = [
     path('google/login/', GoogleLoginView.as_view(), name='google-login'),
     path('google/link/', GoogleLinkView.as_view(), name='google-link'),
     path('google/unlink/', GoogleUnlinkView.as_view(), name='google-unlink'),
+    path('wallet/status/', WalletStatusView.as_view(), name='wallet-status'),
+    path('wallet/challenge/', WalletChallengeView.as_view(), name='wallet-challenge'),
+    path('wallet/verify/', WalletVerifyView.as_view(), name='wallet-verify'),
+    path('wallet/recovery/request/', WalletRecoveryRequestView.as_view(), name='wallet-recovery-request'),
+    path('wallet/recovery/<int:pk>/review/', WalletRecoveryReviewView.as_view(), name='wallet-recovery-review'),
     path('token/refresh/', RefreshView.as_view(), name='token-refresh'),
     path('logout/', LogoutView.as_view(), name='logout'),
     path('me/', MeView.as_view(), name='me'),
@@ -34,6 +46,9 @@ urlpatterns = [
     path('reset-password/', ResetPasswordView.as_view(), name='reset-password'),
     path('verify-email/', VerifyEmailView.as_view(), name='verify-email'),
     path('invitations/', InvitationListView.as_view(), name='invitations'),
+    path('invitations/<int:pk>/resend/', InvitationResendView.as_view(), name='invitation-resend'),
+    path('invitations/<int:pk>/revoke/', InvitationRevokeView.as_view(), name='invitation-revoke'),
     path('my-collaborations/', MyCollaborationsView.as_view(), name='my-collaborations'),
     path('invitations/accept/', AcceptInvitationView.as_view(), name='accept-invitation'),
+    path('invitations/<slug:role_slug>/<str:token>/', AcceptInvitationView.as_view(), name='public-invitation'),
 ]

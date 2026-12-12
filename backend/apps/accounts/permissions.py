@@ -7,11 +7,21 @@ class IsActiveAccount(BasePermission):
     message = 'Your account is not active.'
 
     def has_permission(self, request, view):
-        return bool(
+        active = bool(
             request.user
             and request.user.is_authenticated
             and request.user.account_status == User.AccountStatus.ACTIVE
         )
+        if not active:
+            return False
+        if getattr(view, 'wallet_onboarding_exempt', False):
+            return True
+        if request.user.role == User.Role.ADMINISTRATOR:
+            return True
+        if hasattr(request.user, 'wallet_identities') and request.user.wallet_identities.filter(is_active=True).exists():
+            return True
+        self.message = 'Complete wallet identity enrollment to continue.'
+        return False
 
 
 class HasRole(BasePermission):

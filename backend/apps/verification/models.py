@@ -1,6 +1,7 @@
 from django.conf import settings
 from django.db import models
 from django.db.models import Q
+from django.utils import timezone
 import hashlib
 import hmac
 import secrets
@@ -13,7 +14,7 @@ class VerificationCase(models.Model):
 
     Two discriminator fields control case behaviour:
       - case_type: PRE_DEATH_REVIEW or POST_DEATH_VERIFY
-      - submission_type: OWNER_INITIATED, BENEFICIARY_CLAIM, or CLAIMED_EXECUTOR
+      - submission_type: OWNER_INITIATED, BENEFICIARY_CLAIM, CLAIMED_EXECUTOR, or LEGAL_VERIFIER_INITIATED
 
     State machine (see architecture report §4.2 for full transition table):
       PENDING_ELIGIBILITY → OPEN → INFORMATION_REQUIRED → UNDER_REVIEW → APPROVED
@@ -50,6 +51,7 @@ class VerificationCase(models.Model):
         OWNER_INITIATED = 'OWNER_INITIATED', 'Owner initiated'
         BENEFICIARY_CLAIM = 'BENEFICIARY_CLAIM', 'Beneficiary claim'
         CLAIMED_EXECUTOR = 'CLAIMED_EXECUTOR', 'Claimed executor'
+        LEGAL_VERIFIER_INITIATED = 'LEGAL_VERIFIER_INITIATED', 'Legal verifier initiated'
 
     class Status(models.TextChoices):
         PENDING_ELIGIBILITY = 'PENDING_ELIGIBILITY', 'Pending eligibility'
@@ -101,6 +103,7 @@ class VerificationCase(models.Model):
         related_name='assigned_verification_cases',
     )
     assigned_at = models.DateTimeField(null=True, blank=True)
+    submitted_at = models.DateTimeField(null=True, blank=True)
     # LQ-1: The basis field is metadata only; it is NOT a legal determination.
     claimed_executor_basis = models.CharField(max_length=512, blank=True)
     decision_notes = models.TextField(blank=True)
@@ -181,6 +184,12 @@ class CaseEvidence(models.Model):
         WILL_COPY = 'WILL_COPY', 'Will copy'
         OTHER = 'OTHER', 'Other'
 
+    class ReviewStatus(models.TextChoices):
+        PENDING = 'PENDING', 'Pending review'
+        ACCEPTED = 'ACCEPTED', 'Accepted'
+        REJECTED = 'REJECTED', 'Rejected'
+        ADDITIONAL_INFORMATION_REQUIRED = 'ADDITIONAL_INFORMATION_REQUIRED', 'Additional information required'
+
     case = models.ForeignKey(
         VerificationCase,
         on_delete=models.CASCADE,
@@ -203,6 +212,20 @@ class CaseEvidence(models.Model):
     checksum_sha256 = models.CharField(max_length=64)
     # sufficiency_flag is set by the assigned lawyer only — never by upload or automation
     sufficiency_flag = models.BooleanField(default=False)
+    review_status = models.CharField(
+        max_length=40,
+        choices=ReviewStatus.choices,
+        default=ReviewStatus.PENDING,
+    )
+    review_reason = models.TextField(blank=True)
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='reviewed_case_evidence',
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -216,6 +239,28 @@ class CaseEvidence(models.Model):
 
     def __str__(self):
         return f'Evidence #{self.pk} [{self.evidence_type}] for case #{self.case_id}'
+
+
+class CaseEvidenceReviewHistory(models.Model):
+    evidence = models.ForeignKey(
+        CaseEvidence,
+        on_delete=models.CASCADE,
+        related_name='review_history',
+    )
+    previous_status = models.CharField(max_length=40, blank=True)
+    review_status = models.CharField(max_length=40, choices=CaseEvidence.ReviewStatus.choices)
+    reason = models.TextField(blank=True)
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='case_evidence_review_history',
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ('created_at',)
 
 
 class WillDisclosureAuthorization(models.Model):
@@ -287,6 +332,15 @@ class BeneficiaryRelease(models.Model):
         'beneficiaries.BeneficiaryAllocation',
         on_delete=models.PROTECT,
         related_name='release_authorization',
+        null=True,
+        blank=True,
+    )
+    beneficiary = models.OneToOneField(
+        'beneficiaries.WillBeneficiary',
+        on_delete=models.PROTECT,
+        related_name='will_content_release',
+        null=True,
+        blank=True,
     )
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.AUTHORIZED, db_index=True)
     authorized_by = models.ForeignKey(
@@ -307,9 +361,25 @@ class BeneficiaryRelease(models.Model):
             models.Index(fields=['case', 'status'], name='release_case_status_idx'),
             models.Index(fields=['status', 'token_expires_at'], name='release_status_exp_idx'),
         ]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    Q(allocation__isnull=False, beneficiary__isnull=True)
+                    | Q(allocation__isnull=True, beneficiary__isnull=False)
+                ),
+                name='release_has_one_beneficiary_source',
+            ),
+        ]
 
     def __str__(self):
-        return f'BeneficiaryRelease #{self.pk} for allocation {self.allocation_id} ({self.status})'
+        source_id = self.beneficiary_id if self.beneficiary_id else self.allocation_id
+        return f'BeneficiaryRelease #{self.pk} for beneficiary source {source_id} ({self.status})'
+
+    @property
+    def beneficiary_relationship(self):
+        if self.beneficiary_id:
+            return self.beneficiary
+        return self.allocation.beneficiary
 
     @staticmethod
     def generate_access_token():
@@ -356,4 +426,112 @@ class BeneficiaryNotificationOutbox(models.Model):
 
     def __str__(self):
         return f'NotificationOutbox #{self.pk} ({self.status})'
+
+
+class VerificationStatusNotificationOutbox(models.Model):
+    class Status(models.TextChoices):
+        PENDING = 'PENDING', 'Pending'
+        PROCESSING = 'PROCESSING', 'Processing'
+        DELIVERED = 'DELIVERED', 'Delivered'
+        FAILED = 'FAILED', 'Failed'
+
+    case = models.ForeignKey(
+        VerificationCase,
+        on_delete=models.CASCADE,
+        related_name='beneficiary_status_notifications',
+    )
+    beneficiary = models.ForeignKey(
+        'beneficiaries.WillBeneficiary',
+        on_delete=models.CASCADE,
+        related_name='verification_status_notifications',
+    )
+    event_status = models.CharField(max_length=32)
+    recipient_email = models.EmailField()
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING, db_index=True)
+    attempt_count = models.PositiveSmallIntegerField(default=0)
+    available_at = models.DateTimeField(db_index=True)
+    last_error = models.CharField(max_length=128, blank=True)
+    delivered_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ('created_at',)
+        constraints = [
+            models.UniqueConstraint(
+                fields=['case', 'beneficiary', 'event_status'],
+                name='unique_beneficiary_case_status_notice',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['status', 'available_at'], name='verify_notify_status_idx'),
+        ]
+
+    def __str__(self):
+        return f'Verification notification #{self.pk} ({self.status})'
+
+
+class CaseWitnessConfirmation(models.Model):
+    class Status(models.TextChoices):
+        PENDING = 'PENDING', 'Pending'
+        CONFIRMED = 'CONFIRMED', 'Confirmed'
+        DISPUTED = 'DISPUTED', 'Disputed'
+
+    case = models.ForeignKey(
+        VerificationCase,
+        on_delete=models.CASCADE,
+        related_name='witness_confirmations',
+    )
+    invitation = models.ForeignKey(
+        'accounts.Invitation',
+        on_delete=models.PROTECT,
+        related_name='case_witness_confirmations',
+    )
+    witness = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name='case_witness_confirmations',
+    )
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING, db_index=True)
+    statement = models.TextField(blank=True)
+    requested_at = models.DateTimeField(default=timezone.now)
+    responded_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ('requested_at', 'pk')
+        constraints = [
+            models.UniqueConstraint(fields=['case', 'invitation'], name='unique_case_witness_request'),
+        ]
+        indexes = [
+            models.Index(fields=['witness', 'status'], name='case_witness_user_status_idx'),
+        ]
+
+
+class WitnessConfirmationNotificationOutbox(models.Model):
+    class Status(models.TextChoices):
+        PENDING = 'PENDING', 'Pending'
+        PROCESSING = 'PROCESSING', 'Processing'
+        DELIVERED = 'DELIVERED', 'Delivered'
+        FAILED = 'FAILED', 'Failed'
+
+    confirmation = models.OneToOneField(
+        CaseWitnessConfirmation,
+        on_delete=models.CASCADE,
+        related_name='notification',
+    )
+    recipient_email = models.EmailField()
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING, db_index=True)
+    idempotency_key = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    attempt_count = models.PositiveSmallIntegerField(default=0)
+    available_at = models.DateTimeField(db_index=True)
+    last_error = models.CharField(max_length=128, blank=True)
+    delivered_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ('created_at',)
+        indexes = [
+            models.Index(fields=['status', 'available_at'], name='witness_notify_status_idx'),
+        ]
 

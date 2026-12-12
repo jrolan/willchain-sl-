@@ -16,3 +16,6 @@ Pillow>=10.0,<13.0
 pypdf>=5.0,<7.0
 cryptography>=44.0,<46.0
 web3>=7.0,<8.0
+
+# Azure AI Document Intelligence
+azure-ai-documentintelligence==1.0.2

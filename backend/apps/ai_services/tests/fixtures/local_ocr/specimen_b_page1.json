@@ -1,0 +1,678 @@
+{
+  "lines": [
+    {
+      "box": [
+        521,
+        187,
+        964,
+        210
+      ],
+      "confidence": 0.9997,
+      "text": "SPECIMEN // OCR VERIFICATION"
+    },
+    {
+      "box": [
+        497,
+        232,
+        988,
+        256
+      ],
+      "confidence": 0.9847,
+      "text": "REPUBLIC OF SIERRA LEONE"
+    },
+    {
+      "box": [
+        679,
+        368,
+        811,
+        381
+      ],
+      "confidence": 0.9199,
+      "text": "UNITY • FREEDOM • JUSTICE"
+    },
+    {
+      "box": [
+        629,
+        422,
+        854,
+        466
+      ],
+      "confidence": 1.0,
+      "text": "DEATH"
+    },
+    {
+      "box": [
+        1135,
+        468,
+        1253,
+        492
+      ],
+      "confidence": 0.9997,
+      "text": "PHOTO ID"
+    },
+    {
+      "box": [
+        531,
+        482,
+        955,
+        526
+      ],
+      "confidence": 1.0,
+      "text": "CERTIFICATE"
+    },
+    {
+      "box": [
+        176,
+        556,
+        288,
+        586
+      ],
+      "confidence": 1.0,
+      "text": "Surname"
+    },
+    {
+      "box": [
+        769,
+        553,
+        838,
+        579
+      ],
+      "confidence": 1.0,
+      "text": "KING"
+    },
+    {
+      "box": [
+        176,
+        612,
+        248,
+        637
+      ],
+      "confidence": 1.0,
+      "text": "name"
+    },
+    {
+      "box": [
+        424,
+        604,
+        537,
+        629
+      ],
+      "confidence": 1.0,
+      "text": "POPCAAN"
+    },
+    {
+      "box": [
+        710,
+        607,
+        854,
+        640
+      ],
+      "confidence": 1.0,
+      "text": "patronymic"
+    },
+    {
+      "box": [
+        1044,
+        603,
+        1129,
+        631
+      ],
+      "confidence": 0.9476,
+      "text": "DEVON"
+    },
+    {
+      "box": [
+        178,
+        659,
+        329,
+        686
+      ],
+      "confidence": 1.0,
+      "text": "Date of birth"
+    },
+    {
+      "box": [
+        600,
+        654,
+        810,
+        681
+      ],
+      "confidence": 0.9999,
+      "text": "14 March 1978"
+    },
+    {
+      "box": [
+        1079,
+        658,
+        1131,
+        689
+      ],
+      "confidence": 1.0,
+      "text": "Sex"
+    },
+    {
+      "box": [
+        1189,
+        655,
+        1258,
+        681
+      ],
+      "confidence": 1.0,
+      "text": "MALE"
+    },
+    {
+      "box": [
+        176,
+        708,
+        272,
+        740
+      ],
+      "confidence": 1.0,
+      "text": "died on"
+    },
+    {
+      "box": [
+        666,
+        705,
+        922,
+        732
+      ],
+      "confidence": 0.9999,
+      "text": "02 November 2026"
+    },
+    {
+      "box": [
+        622,
+        743,
+        864,
+        769
+      ],
+      "confidence": 1.0,
+      "text": "(date, month and year)"
+    },
+    {
+      "box": [
+        411,
+        785,
+        1076,
+        812
+      ],
+      "confidence": 0.9999,
+      "text": "second of November two thousand twenty-six"
+    },
+    {
+      "box": [
+        627,
+        824,
+        860,
+        851
+      ],
+      "confidence": 1.0,
+      "text": "(in figures and words)"
+    },
+    {
+      "box": [
+        177,
+        870,
+        326,
+        901
+      ],
+      "confidence": 1.0,
+      "text": "at the age of"
+    },
+    {
+      "box": [
+        399,
+        865,
+        440,
+        894
+      ],
+      "confidence": 1.0,
+      "text": "48"
+    },
+    {
+      "box": [
+        177,
+        921,
+        513,
+        950
+      ],
+      "confidence": 0.9977,
+      "text": "whereof a relevant entry No."
+    },
+    {
+      "box": [
+        599,
+        917,
+        653,
+        944
+      ],
+      "confidence": 1.0,
+      "text": "875"
+    },
+    {
+      "box": [
+        743,
+        922,
+        942,
+        949
+      ],
+      "confidence": 1.0,
+      "text": "was made on the"
+    },
+    {
+      "box": [
+        990,
+        916,
+        1030,
+        945
+      ],
+      "confidence": 1.0,
+      "text": "04"
+    },
+    {
+      "box": [
+        175,
+        969,
+        259,
+        1005
+      ],
+      "confidence": 0.9998,
+      "text": "day of"
+    },
+    {
+      "box": [
+        551,
+        967,
+        680,
+        994
+      ],
+      "confidence": 1.0,
+      "text": "November"
+    },
+    {
+      "box": [
+        976,
+        970,
+        1065,
+        1002
+      ],
+      "confidence": 1.0,
+      "text": "month"
+    },
+    {
+      "box": [
+        1124,
+        967,
+        1194,
+        996
+      ],
+      "confidence": 1.0,
+      "text": "2026"
+    },
+    {
+      "box": [
+        1249,
+        975,
+        1312,
+        1004
+      ],
+      "confidence": 1.0,
+      "text": "year"
+    },
+    {
+      "box": [
+        178,
+        1023,
+        344,
+        1051
+      ],
+      "confidence": 0.9976,
+      "text": "Place of death"
+    },
+    {
+      "box": [
+        736,
+        1018,
+        928,
+        1045
+      ],
+      "confidence": 0.9999,
+      "text": "Sierra Leone"
+    },
+    {
+      "box": [
+        708,
+        1055,
+        779,
+        1085
+      ],
+      "confidence": 1.0,
+      "text": "(state,"
+    },
+    {
+      "box": [
+        647,
+        1098,
+        840,
+        1125
+      ],
+      "confidence": 0.9998,
+      "text": "Western Area"
+    },
+    {
+      "box": [
+        703,
+        1135,
+        783,
+        1167
+      ],
+      "confidence": 1.0,
+      "text": "region,"
+    },
+    {
+      "box": [
+        678,
+        1179,
+        809,
+        1206
+      ],
+      "confidence": 1.0,
+      "text": "Freetown"
+    },
+    {
+      "box": [
+        701,
+        1217,
+        786,
+        1246
+      ],
+      "confidence": 1.0,
+      "text": "district,"
+    },
+    {
+      "box": [
+        616,
+        1259,
+        871,
+        1289
+      ],
+      "confidence": 0.9837,
+      "text": "city of Freetown"
+    },
+    {
+      "box": [
+        677,
+        1298,
+        808,
+        1326
+      ],
+      "confidence": 0.9999,
+      "text": "city, village)"
+    },
+    {
+      "box": [
+        178,
+        1343,
+        476,
+        1373
+      ],
+      "confidence": 1.0,
+      "text": "Place of state registration"
+    },
+    {
+      "box": [
+        525,
+        1338,
+        1271,
+        1369
+      ],
+      "confidence": 0.9982,
+      "text": "Department of Civil Registry Office of Freetown"
+    },
+    {
+      "box": [
+        670,
+        1377,
+        818,
+        1406
+      ],
+      "confidence": 1.0,
+      "text": "(name of civil"
+    },
+    {
+      "box": [
+        193,
+        1421,
+        606,
+        1448
+      ],
+      "confidence": 0.9999,
+      "text": "City Department of Justice"
+    },
+    {
+      "box": [
+        665,
+        1460,
+        822,
+        1487
+      ],
+      "confidence": 1.0,
+      "text": "registry office)"
+    },
+    {
+      "box": [
+        179,
+        1507,
+        601,
+        1534
+      ],
+      "confidence": 1.0,
+      "text": "State body that issued the certificate"
+    },
+    {
+      "box": [
+        659,
+        1499,
+        1263,
+        1531
+      ],
+      "confidence": 0.9925,
+      "text": "Department of Civil Registry Office of"
+    },
+    {
+      "box": [
+        671,
+        1540,
+        818,
+        1567
+      ],
+      "confidence": 1.0,
+      "text": "(name of civil"
+    },
+    {
+      "box": [
+        192,
+        1583,
+        747,
+        1610
+      ],
+      "confidence": 0.9999,
+      "text": "Freetown City Department of Justice"
+    },
+    {
+      "box": [
+        665,
+        1622,
+        821,
+        1649
+      ],
+      "confidence": 1.0,
+      "text": "registry office)"
+    },
+    {
+      "box": [
+        177,
+        1671,
+        300,
+        1699
+      ],
+      "confidence": 1.0,
+      "text": "Issue date"
+    },
+    {
+      "box": [
+        358,
+        1665,
+        397,
+        1695
+      ],
+      "confidence": 1.0,
+      "text": "05"
+    },
+    {
+      "box": [
+        726,
+        1666,
+        855,
+        1693
+      ],
+      "confidence": 1.0,
+      "text": "November"
+    },
+    {
+      "box": [
+        1189,
+        1665,
+        1259,
+        1694
+      ],
+      "confidence": 1.0,
+      "text": "2026"
+    },
+    {
+      "box": [
+        235,
+        1745,
+        322,
+        1762
+      ],
+      "confidence": 0.9998,
+      "text": "FREETOWN"
+    },
+    {
+      "box": [
+        695,
+        1781,
+        858,
+        1815
+      ],
+      "confidence": 0.9986,
+      "text": "P. Koroma"
+    },
+    {
+      "box": [
+        396,
+        1792,
+        567,
+        1819
+      ],
+      "confidence": 1.0,
+      "text": "Head of Civil"
+    },
+    {
+      "box": [
+        1047,
+        1785,
+        1226,
+        1814
+      ],
+      "confidence": 0.9996,
+      "text": "P.P. Koroma"
+    },
+    {
+      "box": [
+        240,
+        1795,
+        318,
+        1813
+      ],
+      "confidence": 1.0,
+      "text": "COUNCIL"
+    },
+    {
+      "box": [
+        241,
+        1815,
+        316,
+        1832
+      ],
+      "confidence": 1.0,
+      "text": "VERIFIED"
+    },
+    {
+      "box": [
+        396,
+        1823,
+        591,
+        1853
+      ],
+      "confidence": 0.9999,
+      "text": "Registry Office"
+    },
+    {
+      "box": [
+        719,
+        1827,
+        838,
+        1855
+      ],
+      "confidence": 1.0,
+      "text": "(signature)"
+    },
+    {
+      "box": [
+        1021,
+        1829,
+        1254,
+        1853
+      ],
+      "confidence": 1.0,
+      "text": "(initials and surname)"
+    },
+    {
+      "box": [
+        259,
+        1862,
+        299,
+        1881
+      ],
+      "confidence": 1.0,
+      "text": "2026"
+    },
+    {
+      "box": [
+        125,
+        1994,
+        880,
+        2017
+      ],
+      "confidence": 0.9964,
+      "text": "SPECIMEN FOR OCR VERIFICATION ONLY • SERIES X-XX NO. 849201"
+    },
+    {
+      "box": [
+        1217,
+        1993,
+        1364,
+        2020
+      ],
+      "confidence": 0.9999,
+      "text": "Page 1 of 2"
+    }
+  ],
+  "page_height": 2105,
+  "page_number": 1,
+  "page_width": 1488,
+  "synthetic_specimen": "Death Certificate OCR Verification Specimen (1).pdf"
+}

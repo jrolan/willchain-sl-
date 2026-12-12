@@ -1,0 +1,29 @@
+{
+  "layout_id": "B",
+  "description": "Alternative naming conventions and compact single-column labels.",
+  "pdf": "extended_layout_B.pdf",
+  "pages": 1,
+  "synthetic_marking": "SYNTHETIC TEST DOCUMENT - NOT OFFICIAL",
+  "ground_truth": {
+    "deceased_name": "Brima Synthetic Conteh",
+    "deceased_first_name": "Brima",
+    "deceased_middle_name": "Synthetic",
+    "deceased_last_name": "Conteh",
+    "date_of_birth": "12 May 1975",
+    "date_of_death": "07 November 2026",
+    "gender": "MALE",
+    "age_at_death": "51",
+    "place_of_death": "Makeni",
+    "certificate_reference_number": "771903",
+    "issuing_authority": null
+  },
+  "omitted": [
+    "entry_number",
+    "entry_date",
+    "issue_date",
+    "issuing_authority"
+  ],
+  "ambiguous": [
+    "age_at_death"
+  ]
+}

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { ReactNode, useMemo, useState } from "react";
+import { ReactNode, useEffect, useMemo, useState } from "react";
 import {
   Activity,
   Blocks,
@@ -23,8 +23,9 @@ import {
 import type { LucideIcon } from "lucide-react";
 
 import { ThemeToggle } from "@/components/common/theme-provider";
+import { getMyCollaborations } from "@/services/auth-service";
 import { useAuth } from "@/lib/auth-context";
-import type { User, UserRole } from "@/types/auth";
+import type { Invitation, User, UserRole } from "@/types/auth";
 
 const roleLabels: Record<UserRole, string> = {
   OWNER: "Will Owner",
@@ -35,6 +36,11 @@ const roleLabels: Record<UserRole, string> = {
   ADMINISTRATOR: "Administrator",
 };
 
+const collaborationRoleLabels: Record<string, string> = {
+  WITNESS: "Witness",
+  LAWYER_VERIFIER: "Legal Verifier",
+};
+
 type NavigationLink = { label: string; href: string; icon: LucideIcon };
 type NavigationGroup = NavigationLink & { children?: NavigationLink[] };
 
@@ -42,8 +48,7 @@ const roleNavigation: Record<UserRole, NavigationGroup[]> = {
   OWNER: [
     { label: "Overview", href: "/dashboard", icon: LayoutDashboard },
     { label: "My Profile", href: "/profile", icon: UserRound },
-    { label: "My Allocations", href: "/dashboard/beneficiary-allocations", icon: FileText },
-    { label: "My Will", href: "/dashboard/wills", icon: FileText, children: [
+    { label: "My Wills", href: "/dashboard/wills", icon: FileText, children: [
       { label: "Will Overview", href: "/dashboard/wills", icon: FileText },
       { label: "Beneficiaries", href: "/dashboard/wills#beneficiaries", icon: Users },
     ] },
@@ -53,7 +58,7 @@ const roleNavigation: Record<UserRole, NavigationGroup[]> = {
       { label: "Beneficiaries", href: "/dashboard/people/beneficiaries", icon: Users },
     ] },
     { label: "Account Verification", href: "/dashboard#verification", icon: ShieldCheck },
-    { label: "Verification Workflow", href: "/dashboard/verification", icon: Gavel },
+    { label: "Verification Status", href: "/dashboard/verification", icon: Gavel },
     { label: "Recent Activity", href: "/dashboard#activity", icon: Activity },
     { label: "Security", href: "/dashboard#security", icon: ShieldCheck, children: [
       { label: "Account Settings", href: "/profile", icon: UserRound },
@@ -63,7 +68,7 @@ const roleNavigation: Record<UserRole, NavigationGroup[]> = {
   MEMBER: [
     { label: "Overview", href: "/dashboard", icon: LayoutDashboard },
     { label: "My Profile", href: "/profile", icon: UserRound },
-    { label: "My Allocations", href: "/dashboard/beneficiary-allocations", icon: FileText },
+    { label: "My Will Information", href: "/dashboard/beneficiary-allocations", icon: FileText },
     { label: "My Will", href: "/dashboard/wills", icon: FileText, children: [
       { label: "Will Overview", href: "/dashboard/wills", icon: FileText },
       { label: "Beneficiaries", href: "/dashboard/wills#beneficiaries", icon: Users },
@@ -81,9 +86,8 @@ const roleNavigation: Record<UserRole, NavigationGroup[]> = {
   BENEFICIARY: [
     { label: "Overview", href: "/dashboard", icon: LayoutDashboard },
     { label: "My Profile", href: "/profile", icon: UserRound },
-    { label: "My Allocations", href: "/dashboard/beneficiary-allocations", icon: FileText },
+    { label: "My Will Information", href: "/dashboard/beneficiary-allocations", icon: FileText },
     { label: "My Relationships", href: "/dashboard#role-workspace", icon: Users },
-    { label: "Verification Workflow", href: "/dashboard/verification", icon: Gavel },
     { label: "Account Verification", href: "/dashboard#verification", icon: ShieldCheck },
     { label: "Recent Activity", href: "/dashboard#activity", icon: Activity },
     { label: "Security", href: "/dashboard#security", icon: ShieldCheck, children: [
@@ -94,6 +98,7 @@ const roleNavigation: Record<UserRole, NavigationGroup[]> = {
   WITNESS: [
     { label: "Overview", href: "/dashboard", icon: LayoutDashboard },
     { label: "My Profile", href: "/profile", icon: UserRound },
+    { label: "Confirmation Requests", href: "/dashboard/witness-confirmations", icon: UserCheck },
     { label: "Attestation Status", href: "/dashboard#role-workspace", icon: UserCheck },
     { label: "Account Verification", href: "/dashboard#verification", icon: ShieldCheck },
     { label: "Recent Activity", href: "/dashboard#activity", icon: Activity },
@@ -105,8 +110,9 @@ const roleNavigation: Record<UserRole, NavigationGroup[]> = {
   LAWYER_VERIFIER: [
     { label: "Overview", href: "/dashboard", icon: LayoutDashboard },
     { label: "My Profile", href: "/profile", icon: UserRound },
-    { label: "Verification Workflow", href: "/dashboard/verification", icon: Gavel },
-    { label: "Verification Readiness", href: "/dashboard#role-workspace", icon: Gavel },
+    { label: "Open Review Workspace", href: "/dashboard/assigned-wills", icon: FileText },
+    { label: "Verify Will", href: "/dashboard/verification", icon: Gavel },
+    { label: "Witness Confirmations", href: "/dashboard/witness-confirmations", icon: UserCheck },
     { label: "Recent Activity", href: "/dashboard#activity", icon: Activity },
     { label: "Security", href: "/dashboard#security", icon: ShieldCheck, children: [
       { label: "Account Settings", href: "/profile", icon: UserRound },
@@ -115,7 +121,8 @@ const roleNavigation: Record<UserRole, NavigationGroup[]> = {
   ],
   ADMINISTRATOR: [
     { label: "Overview", href: "/dashboard", icon: LayoutDashboard },
-    { label: "Integrity Operations", href: "/dashboard/integrity", icon: Blocks },
+    { label: "All Wills", href: "/dashboard/admin/wills", icon: FileText },
+    { label: "Blockchain Records", href: "/dashboard/admin/blockchain", icon: Blocks },
     { label: "My Profile", href: "/profile", icon: UserRound },
     { label: "Recent Activity", href: "/dashboard#activity", icon: Activity },
     { label: "Security", href: "/dashboard#security", icon: ShieldCheck, children: [
@@ -137,11 +144,53 @@ export function DashboardShell({ children, profileUser }: { children: ReactNode;
   const pathname = usePathname();
   const { user: authUser, signOut, busy } = useAuth();
   const user = profileUser ?? authUser;
+  const userId = user?.id;
   const [search, setSearch] = useState("");
   const [mobileOpen, setMobileOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({ "My Will": true, People: true, Security: true });
-  const links = user ? roleNavigation[user.role] : roleNavigation.MEMBER;
+  const [collaborations, setCollaborations] = useState<Invitation[]>([]);
+  const [collaborationError, setCollaborationError] = useState("");
+
+  useEffect(() => {
+    if (userId == null) return;
+    let active = true;
+    getMyCollaborations()
+      .then(({ data }) => {
+        if (active) {
+          setCollaborations(data);
+          setCollaborationError("");
+        }
+      })
+      .catch((requestError: unknown) => {
+        if (active) setCollaborationError(requestError instanceof Error ? requestError.message : "Unable to load will-specific navigation.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [userId]);
+
+  const links = useMemo(() => {
+    if (!user) return roleNavigation.MEMBER;
+    const result = [...roleNavigation[user.role]];
+    const scopedRoles = new Set(collaborations.map((invitation) => invitation.role));
+    if (user.role !== "WITNESS" && scopedRoles.has("WITNESS")) {
+      result.push(
+        { label: "Witness Confirmations", href: "/dashboard/witness-confirmations", icon: UserCheck },
+        { label: "Witness Attestations", href: "/dashboard#role-workspace", icon: UserCheck },
+      );
+    }
+    if (user.role !== "LAWYER_VERIFIER" && scopedRoles.has("LAWYER_VERIFIER")) {
+      result.push(
+        { label: "Open Review Workspace", href: "/dashboard/assigned-wills", icon: FileText },
+        { label: "Verify Will", href: "/dashboard/verification", icon: Gavel },
+      );
+    }
+    return result;
+  }, [user, collaborations]);
+  const collaborationRoleSummary = [...new Set(collaborations.map((invitation) => invitation.role))]
+    .map((role) => collaborationRoleLabels[role] ?? role)
+    .join(", ");
   const visibleLinks = useMemo(
     () => links.flatMap((group) => {
       const query = search.trim().toLowerCase();
@@ -195,6 +244,7 @@ export function DashboardShell({ children, profileUser }: { children: ReactNode;
             );
           })}
           {visibleLinks.length === 0 && <p className="dashboard-no-results">No matching navigation.</p>}
+          {collaborationError && <p className="dashboard-no-results" role="alert">{collaborationError}</p>}
         </nav>
         <div className="dashboard-sidebar-private"><ShieldCheck size={17} /><span><strong>Protected Workspace</strong><small>Your data is secure and private.</small></span></div>
       </aside>
@@ -211,7 +261,7 @@ export function DashboardShell({ children, profileUser }: { children: ReactNode;
             {user && <div className="dashboard-user-menu">
               <button type="button" className="dashboard-user-chip" aria-haspopup="menu" aria-expanded={profileMenuOpen} onClick={() => setProfileMenuOpen((open) => !open)}>
                 <span className="dashboard-user-avatar">{avatarUrl(user.avatar) ? <img src={avatarUrl(user.avatar)} alt="" /> : name.slice(0, 1).toUpperCase()}</span>
-                <span><strong>{name}</strong><small>{roleLabels[user.role]}</small></span>
+                <span><strong>{name}</strong><small>{roleLabels[user.role]}{collaborationRoleSummary ? ` · ${collaborationRoleSummary} (will-scoped)` : ""}</small></span>
                 <ChevronDown size={14} />
               </button>
               {profileMenuOpen && <div className="dashboard-user-dropdown" role="menu">

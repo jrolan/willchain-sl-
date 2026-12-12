@@ -1,5 +1,6 @@
 from django.urls import reverse
 from django.utils import timezone
+from django.conf import settings
 from rest_framework import status
 from rest_framework.test import APITestCase
 from datetime import timedelta
@@ -8,7 +9,7 @@ from unittest.mock import patch
 
 from django.core import mail
 from django.test import override_settings
-from apps.accounts.models import User
+from apps.accounts.models import User, WalletIdentity
 from apps.audit.models import AuditEvent
 from apps.verification.models import BeneficiaryRelease, VerificationCase
 from apps.wills.models import Will
@@ -28,7 +29,15 @@ class BeneficiaryModuleTests(APITestCase):
         }
         values.update(overrides)
         password = values.pop('password')
-        return User.objects.create_user(password=password, **values)
+        user = User.objects.create_user(password=password, **values)
+        WalletIdentity.objects.create(
+            user=user,
+            address=f'0x{user.pk:040x}',
+            chain_id=settings.WORKFLOW_CHAIN_ID,
+            wallet_type=WalletIdentity.WalletType.EOA,
+            verified_at=timezone.now(),
+        )
+        return user
 
     def auth_headers(self, user):
         from rest_framework_simplejwt.tokens import RefreshToken
@@ -52,6 +61,79 @@ class BeneficiaryModuleTests(APITestCase):
         self.assertTrue(WillBeneficiary.objects.filter(will=will, normalized_email='mary@example.com').exists())
         self.assertFalse(BeneficiaryInvitation.objects.filter(relationship__will=will).exists())
         self.assertEqual(len(mail.outbox), 0)
+
+    def test_owner_can_store_and_update_independent_beneficiary_contacts(self):
+        owner = self.active_user(email='contact-owner@example.test')
+        will = Will.objects.create(owner=owner, title='Contact details will', content={})
+        endpoint = reverse('beneficiaries:will-beneficiaries', args=[will.pk])
+        first = self.client.post(
+            endpoint,
+            {
+                'recipient_email': 'david@example.test',
+                'full_name': 'David Johnson',
+                'phone_number': '+232 76 123 456',
+                'relationship_type': 'PRIMARY',
+            },
+            format='json',
+            **self.auth_headers(owner),
+        )
+        second = self.client.post(
+            endpoint,
+            {
+                'recipient_email': 'sarah@example.test',
+                'full_name': 'Sarah Johnson',
+                'phone_number': '+232 77 234 567',
+                'relationship_type': 'PRIMARY',
+            },
+            format='json',
+            **self.auth_headers(owner),
+        )
+
+        self.assertEqual(first.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(first.data['data']['phone_number'], '+232 76 123 456')
+        self.assertEqual(second.status_code, status.HTTP_201_CREATED)
+        update = self.client.patch(
+            reverse('beneficiaries:will-beneficiary-detail', args=[will.pk, first.data['data']['id']]),
+            {'phone_number': '+232 76 999 000'},
+            format='json',
+            **self.auth_headers(owner),
+        )
+        self.assertEqual(update.status_code, status.HTTP_200_OK)
+        self.assertEqual(update.data['data']['phone_number'], '+232 76 999 000')
+        self.assertEqual(
+            WillBeneficiary.objects.get(pk=second.data['data']['id']).phone_number,
+            '+232 77 234 567',
+        )
+
+        beneficiary_user = self.active_user(
+            email='david@example.test',
+            first_name='David',
+            last_name='Johnson',
+            role=User.Role.BENEFICIARY,
+        )
+        first_relationship = WillBeneficiary.objects.get(pk=first.data['data']['id'])
+        first_relationship.beneficiary_user = beneficiary_user
+        first_relationship.status = WillBeneficiary.Status.ACTIVE
+        first_relationship.save(update_fields=['beneficiary_user', 'status', 'updated_at'])
+        self.client.force_authenticate(beneficiary_user)
+        self_response = self.client.get(reverse('beneficiaries:my-beneficiary-relationships'))
+        self.assertEqual(self_response.status_code, status.HTTP_200_OK)
+        self.assertNotIn('phone_number', self_response.data['data'][0])
+
+        self.client.force_authenticate(owner)
+        invalid = self.client.post(
+            endpoint,
+            {
+                'recipient_email': 'invalid-phone@example.test',
+                'full_name': 'Invalid Phone',
+                'phone_number': 'call me',
+                'relationship_type': 'PRIMARY',
+            },
+            format='json',
+            **self.auth_headers(owner),
+        )
+        self.assertEqual(invalid.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(WillBeneficiary.objects.filter(normalized_email='invalid-phone@example.test').exists())
 
     def test_owner_beneficiary_list_includes_linked_profile_avatar(self):
         owner = self.active_user()
@@ -448,28 +530,22 @@ class BeneficiaryModuleTests(APITestCase):
         self.assertEqual(invitation.status, BeneficiaryInvitation.Status.PENDING)
         self.assertNotIn('new-beneficiary-registration-token', str(response.data))
 
-    def test_allocation_validation_requires_type_specific_fields(self):
+    def test_separate_allocation_creation_is_retired_and_does_not_create_records(self):
         owner = self.active_user(email='allocation-owner@example.com')
         will = Will.objects.create(owner=owner, title='Will', content={})
         relationship = WillBeneficiary.objects.create(will=will, normalized_email='allocation@example.com')
         url = reverse('beneficiaries:will-beneficiary-allocations', args=[will.pk, relationship.pk])
 
-        bad_percentage = self.client.post(
-            url,
-            {'allocation_type': 'PERCENTAGE', 'percentage': '30.00', 'amount': '5.00', 'currency_code': 'SLL'},
-            format='json',
-            **self.auth_headers(owner),
-        )
-        good_item = self.client.post(
+        response = self.client.post(
             url,
             {'allocation_type': 'SPECIFIC_ITEM', 'description': 'Family land'},
             format='json',
             **self.auth_headers(owner),
         )
 
-        self.assertEqual(bad_percentage.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(good_item.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(BeneficiaryAllocation.objects.filter(beneficiary=relationship).count(), 1)
+        self.assertEqual(response.status_code, status.HTTP_410_GONE)
+        self.assertEqual(response.data['error']['code'], 'ALLOCATION_WORKFLOW_RETIRED')
+        self.assertFalse(BeneficiaryAllocation.objects.filter(beneficiary=relationship).exists())
 
     def test_beneficiary_sees_only_own_authorized_allocation_and_idor_is_hidden(self):
         owner = self.active_user(email='allocation-access-owner@example.com')
@@ -586,6 +662,13 @@ class BeneficiaryModuleTests(APITestCase):
         user.account_status = User.AccountStatus.ACTIVE
         user.email_verified = True
         user.save(update_fields=['account_status', 'email_verified', 'updated_at'])
+        WalletIdentity.objects.create(
+            user=user,
+            address=f'0x{user.pk:040x}',
+            chain_id=settings.WORKFLOW_CHAIN_ID,
+            wallet_type=WalletIdentity.WalletType.EOA,
+            verified_at=timezone.now(),
+        )
 
         self.client.force_authenticate(user)
         before_verification = self.client.post(
@@ -594,6 +677,7 @@ class BeneficiaryModuleTests(APITestCase):
             format='json',
         )
         self.assertEqual(before_verification.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(before_verification.data['error']['code'], 'IDENTITY_VERIFICATION_REQUIRED')
 
         relationship.refresh_from_db()
         identity_code = relationship.begin_identity_verification()

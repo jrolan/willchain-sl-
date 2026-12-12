@@ -2,9 +2,9 @@
 
 Secure digital will-management academic project for Sierra Leone.
 
-The repository contains a Next.js frontend and a Django REST Framework backend. Authentication, will management, verification, lawyer review, audit, and beneficiary release workflows are implemented incrementally under the approved architecture.
+The repository contains a Next.js frontend and a Django REST Framework backend. Authentication, will management, verification, lawyer review, audit, beneficiary release, blockchain integrity, and EIP-712 workflow integrations follow the approved architecture.
 
-Will management covers private owner drafts, lifecycle state, versioning, finalization, object-level authorization, audit events, and the authenticated owner dashboard. Beneficiary allocations are stored separately from will content, and notification is gated behind case approval, per-allocation lawyer review, and explicit release authorization. Blockchain integrity and AI services are reserved for later modules.
+Will management covers private owner drafts, lifecycle state, versioning, finalization, object-level authorization, audit events, and the authenticated owner dashboard. Beneficiaries receive access only to their own specifically named will entries after lawyer review, case approval, required witness confirmations, explicit release authorization, and identity checks. Separate allocation records are retired from the active workflow, while existing records are retained. Blockchain integrity and AI services are reserved for later modules.
 
 ## Local Docker setup
 

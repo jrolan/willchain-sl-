@@ -3,8 +3,7 @@ import type {
   BeneficiaryInvitationPreview,
   BeneficiaryInvitationRegistration,
   BeneficiaryInvitationRegistrationResponse,
-  BeneficiaryAllocationAccess,
-  BeneficiaryAllocationRecord,
+  BeneficiaryWillContentAccess,
   BeneficiaryRelationship,
   BeneficiarySelfRelationship,
   CreateBeneficiaryRelationship,
@@ -31,7 +30,7 @@ export function createWillBeneficiary(
 export function updateWillBeneficiary(
   willId: number,
   relationshipId: number,
-  payload: Partial<Pick<CreateBeneficiaryRelationship, "full_name" | "relationship_type">>,
+  payload: Partial<Pick<CreateBeneficiaryRelationship, "full_name" | "phone_number" | "relationship_type">>,
 ): Promise<{ data: BeneficiaryRelationship; message: string }> {
   return apiRequest(`/wills/${willId}/beneficiaries/${relationshipId}/`, {
     method: "PATCH",
@@ -75,41 +74,8 @@ export function declineBeneficiaryInvitation(token: string): Promise<{ data: { s
   });
 }
 
-export function getMyBeneficiaryAllocations(): Promise<{ data: BeneficiaryAllocationAccess[] }> {
-  return apiRequest("/me/beneficiary-allocations/");
-}
-
-export function getWillBeneficiaryAllocations(willId: number, beneficiaryId: number): Promise<{ data: BeneficiaryAllocationRecord[] }> {
-  return apiRequest(`/wills/${willId}/beneficiaries/${beneficiaryId}/allocations/`);
-}
-
-export function createWillBeneficiaryAllocation(
-  willId: number,
-  beneficiaryId: number,
-  payload: Pick<BeneficiaryAllocationRecord, "allocation_type" | "description" | "amount" | "currency_code" | "percentage">,
-): Promise<{ data: BeneficiaryAllocationRecord }> {
-  return apiRequest(`/wills/${willId}/beneficiaries/${beneficiaryId}/allocations/`, {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-}
-
-export function updateWillBeneficiaryAllocation(
-  willId: number,
-  beneficiaryId: number,
-  allocationId: number,
-  payload: Pick<BeneficiaryAllocationRecord, "allocation_type" | "description" | "amount" | "currency_code" | "percentage">,
-): Promise<{ data: BeneficiaryAllocationRecord }> {
-  return apiRequest(`/wills/${willId}/beneficiaries/${beneficiaryId}/allocations/${allocationId}/`, {
-    method: "PATCH",
-    body: JSON.stringify(payload),
-  });
-}
-
-export function deleteWillBeneficiaryAllocation(willId: number, beneficiaryId: number, allocationId: number): Promise<void> {
-  return apiRequest(`/wills/${willId}/beneficiaries/${beneficiaryId}/allocations/${allocationId}/`, {
-    method: "DELETE",
-  });
+export function getMyBeneficiaryWillContent(): Promise<{ data: BeneficiaryWillContentAccess[] }> {
+  return apiRequest("/me/will-content/");
 }
 
 export function validateBeneficiaryReleaseToken(token: string): Promise<{ data: { valid: true; beneficiary_email: string } }> {

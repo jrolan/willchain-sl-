@@ -27,16 +27,16 @@ import {
 } from "lucide-react";
 
 import { DashboardShell } from "@/components/layout/dashboard-shell";
-import { getMyBeneficiaryAllocations, getMyBeneficiaryRelationships, getWillBeneficiaries } from "@/services/beneficiary-service";
+import { getMyBeneficiaryWillContent, getMyBeneficiaryRelationships, getWillBeneficiaries } from "@/services/beneficiary-service";
 import { useAuth } from "@/lib/auth-context";
 import { getMyActivity } from "@/services/dashboard-service";
 import { getInvitations, getMyCollaborations, getMyWitnessAssignments, getProfile, getWills, recordWitnessAttestation, sendInvitation } from "@/services/auth-service";
 import type { DashboardActivity } from "@/types/dashboard";
-import type { BeneficiaryAllocationAccess, BeneficiaryRelationship, BeneficiarySelfRelationship } from "@/types/beneficiaries";
+import type { BeneficiaryWillContentAccess, BeneficiaryRelationship, BeneficiarySelfRelationship } from "@/types/beneficiaries";
 import type { Invitation, InvitationRole, User, UserRole } from "@/types/auth";
-import { getCases } from "@/services/verification-service";
+import { getAssignedReviewWills, getCases } from "@/services/verification-service";
 import type { VerificationCase } from "@/types/verification";
-import type { Will } from "@/types/wills";
+import type { LawyerWillContent, Will } from "@/types/wills";
 import type { WitnessAssignment } from "@/services/auth-service";
 
 const API_ORIGIN = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1").replace(/\/api\/v1\/?$/, "");
@@ -113,13 +113,15 @@ const roleCapabilities: Record<UserRole, Array<{ title: string; description: str
   ],
   LAWYER_VERIFIER: [
     { title: "Manage Profile", description: "View and update your personal information", href: "/profile" },
-    { title: "Verification Readiness", description: "Review legal verification workspace status", href: "/dashboard#role-workspace" },
+    { title: "Open Review Workspace", description: "Read assigned wills and authorized documents", href: "/dashboard/assigned-wills" },
+    { title: "Verify Will", description: "Manage assigned post-death verification cases", href: "/dashboard/verification" },
     { title: "Recent Activity", description: "Review recent account events", href: "/dashboard#activity" },
     { title: "Privacy & Access", description: "Review your role's access limits", href: "/dashboard#security" },
   ],
   ADMINISTRATOR: [
     { title: "Manage Profile", description: "View and update your personal information", href: "/profile" },
-    { title: "Integrity Operations", description: "Monitor pending and failed blockchain anchors", href: "/dashboard/integrity" },
+    { title: "All Wills", description: "View will owners and assigned lawyer and witness names", href: "/dashboard/admin/wills" },
+    { title: "Blockchain Records", description: "Review recorded commitment and transaction status", href: "/dashboard/admin/blockchain" },
     { title: "Account Verification", description: "Check your email verification status", href: "/dashboard#verification" },
     { title: "Recent Activity", description: "Review recent account events", href: "/dashboard#activity" },
     { title: "Security", description: "Review account security settings", href: "/dashboard#security" },
@@ -166,15 +168,18 @@ export default function DashboardPage() {
   const [beneficiaryRelationships, setBeneficiaryRelationships] = useState<BeneficiarySelfRelationship[]>([]);
   const [beneficiaryRelationshipError, setBeneficiaryRelationshipError] = useState("");
   const [loadingRelationships, setLoadingRelationships] = useState(false);
-  const [beneficiaryAllocations, setBeneficiaryAllocations] = useState<BeneficiaryAllocationAccess[]>([]);
-  const [loadingBeneficiaryAllocations, setLoadingBeneficiaryAllocations] = useState(false);
-  const [beneficiaryAllocationError, setBeneficiaryAllocationError] = useState("");
+  const [beneficiaryWillEntries, setBeneficiaryWillEntries] = useState<BeneficiaryWillContentAccess[]>([]);
+  const [loadingBeneficiaryWillEntries, setLoadingBeneficiaryWillEntries] = useState(false);
+  const [beneficiaryWillEntriesError, setBeneficiaryWillEntriesError] = useState("");
   const [beneficiaryCases, setBeneficiaryCases] = useState<VerificationCase[]>([]);
   const [loadingBeneficiaryCases, setLoadingBeneficiaryCases] = useState(false);
   const [beneficiaryCaseError, setBeneficiaryCaseError] = useState("");
   const [lawyerCases, setLawyerCases] = useState<VerificationCase[]>([]);
   const [loadingLawyerCases, setLoadingLawyerCases] = useState(false);
   const [lawyerCaseError, setLawyerCaseError] = useState("");
+  const [assignedWills, setAssignedWills] = useState<LawyerWillContent[]>([]);
+  const [loadingAssignedWills, setLoadingAssignedWills] = useState(false);
+  const [assignedWillsError, setAssignedWillsError] = useState("");
   const [activity, setActivity] = useState<DashboardActivity[]>([]);
   const [loadingActivity, setLoadingActivity] = useState(true);
   const [showAllActivity, setShowAllActivity] = useState(false);
@@ -198,9 +203,10 @@ export default function DashboardPage() {
       }
       if (data.role === "OWNER") loadInvitations();
       loadBeneficiaryRelationships();
-      loadBeneficiaryAllocations();
+      loadBeneficiaryWillEntries();
       loadBeneficiaryCases();
       loadLawyerCases();
+      loadAssignedWills();
       loadCollaborations();
       loadWitnessAssignments();
       loadActivity();
@@ -270,16 +276,16 @@ export default function DashboardPage() {
     }
   }
 
-  async function loadBeneficiaryAllocations() {
-    setLoadingBeneficiaryAllocations(true);
-    setBeneficiaryAllocationError("");
+  async function loadBeneficiaryWillEntries() {
+    setLoadingBeneficiaryWillEntries(true);
+    setBeneficiaryWillEntriesError("");
     try {
-      const response = await getMyBeneficiaryAllocations();
-      setBeneficiaryAllocations(response.data);
+      const response = await getMyBeneficiaryWillContent();
+      setBeneficiaryWillEntries(response.data);
     } catch (err) {
-      setBeneficiaryAllocationError(err instanceof Error ? err.message : "Unable to load your released allocations.");
+      setBeneficiaryWillEntriesError(err instanceof Error ? err.message : "Unable to load your released will entries.");
     } finally {
-      setLoadingBeneficiaryAllocations(false);
+      setLoadingBeneficiaryWillEntries(false);
     }
   }
 
@@ -306,6 +312,19 @@ export default function DashboardPage() {
       setLawyerCaseError(err instanceof Error ? err.message : "Unable to load assigned verification cases.");
     } finally {
       setLoadingLawyerCases(false);
+    }
+  }
+
+  async function loadAssignedWills() {
+    setLoadingAssignedWills(true);
+    setAssignedWillsError("");
+    try {
+      const response = await getAssignedReviewWills();
+      setAssignedWills(response.data);
+    } catch (err) {
+      setAssignedWillsError(err instanceof Error ? err.message : "Unable to load wills assigned to your account.");
+    } finally {
+      setLoadingAssignedWills(false);
     }
   }
 
@@ -352,8 +371,20 @@ export default function DashboardPage() {
         setInviteError("Select the will this collaborator is being invited to.");
         return;
       }
-      const response = await sendInvitation({ ...inviteForm, will: Number(inviteForm.will) });
-      setInviteSuccess(response.message || "Invitation sent successfully.");
+      const selectedRole = inviteForm.role;
+      const response = await sendInvitation({
+        email: inviteForm.email.trim(),
+        first_name: inviteForm.first_name.trim(),
+        last_name: inviteForm.last_name.trim(),
+        role: selectedRole,
+        message: inviteForm.message.trim(),
+        will: Number(inviteForm.will),
+      });
+      if (response.data.role !== selectedRole) {
+        throw new Error("The server returned a different role than the one selected. Check the invitation list before sending another invite.");
+      }
+      const roleLabel = selectedRole === "WITNESS" ? "Witness" : "Lawyer / Authorized Verifier";
+      setInviteSuccess(`${roleLabel} invitation sent to ${response.data.email} for ${response.data.will_title}.`);
       setInviteForm({ email: "", first_name: "", last_name: "", role: "WITNESS", message: "", will: "" });
       await loadInvitations();
       setTimeout(() => setShowInviteModal(false), 2000);
@@ -408,21 +439,24 @@ export default function DashboardPage() {
   const visibleActivity = showAllActivity ? activity : activity.slice(0, 5);
   const capabilities = roleCapabilities[profileUser?.role ?? "MEMBER"];
   const visibleInvitations = invitations;
-  const hasWitnessWorkspace = profileUser?.role === "WITNESS" || collaborations.some((item) => item.role === "WITNESS");
-  const hasLawyerWorkspace = profileUser?.role === "LAWYER_VERIFIER" || collaborations.some((item) => item.role === "LAWYER_VERIFIER");
-  const hasBeneficiaryWorkspace = profileUser?.role === "BENEFICIARY" || beneficiaryRelationships.length > 0 || beneficiaryAllocations.length > 0 || Boolean(beneficiaryRelationshipError || beneficiaryAllocationError || beneficiaryCaseError);
+  const hasWitnessWorkspace = profileUser?.role === "WITNESS" || witnessAssignments.length > 0 || collaborations.some((item) => item.role === "WITNESS");
+  const hasLawyerWorkspace = profileUser?.role === "LAWYER_VERIFIER" || assignedWills.length > 0 || collaborations.some((item) => item.role === "LAWYER_VERIFIER");
+  const hasBeneficiaryWorkspace = profileUser?.role === "BENEFICIARY" || beneficiaryRelationships.length > 0 || beneficiaryWillEntries.length > 0 || Boolean(beneficiaryRelationshipError || beneficiaryWillEntriesError || beneficiaryCaseError);
   const visibleBeneficiaries = willBeneficiaries;
   const assignedLawyerCases = lawyerCases.filter((item) => item.assigned_lawyer_id === profileUser?.id);
   const openLawyerCases = assignedLawyerCases.filter((item) => !["APPROVED", "REJECTED", "WITHDRAWN"].includes(item.status));
   const beneficiaryClaimCases = beneficiaryCases.filter((item) => item.submission_type === "BENEFICIARY_CLAIM");
+  const ownerVerificationCases = beneficiaryCases
+    .filter((item) => ["OWNER_INITIATED", "LEGAL_VERIFIER_INITIATED"].includes(item.submission_type))
+    .sort((left, right) => Date.parse(right.updated_at) - Date.parse(left.updated_at));
   const latestBeneficiaryCase = [...beneficiaryClaimCases].sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at))[0];
   const verifiedBeneficiaryRelationships = beneficiaryRelationships.filter((item) => item.identity_verification_status === "VERIFIED").length;
   const workspaceIntro = profileUser?.role === "LAWYER_VERIFIER"
-    ? "Review assigned legal verification matters with read-only access to authorized will content."
+    ? "Use separate workspaces for read-only will review and post-death verification decisions."
     : profileUser?.role === "WITNESS"
       ? "Review will-specific witness requests and record your response to a finalized signing attestation."
       : profileUser?.role === "BENEFICIARY"
-        ? "Review the allocations and relationship records authorized for your account."
+        ? "Review only the will entries individually authorized for your beneficiary account."
         : collaborations.length
           ? "Manage your will and review any role-specific collaborator responsibilities assigned to this account."
         : "Your digital will, your legacy, in your control.";
@@ -437,28 +471,42 @@ export default function DashboardPage() {
             <h1 className="dashboard-welcome-title">Welcome back, {profileUser?.first_name || "WillChain member"}</h1>
             <p>{workspaceIntro}</p>
             {collaborationError && <p role="alert" className="mt-3 text-sm text-[#8c422c]">{collaborationError}</p>}
-            {(beneficiaryRelationshipError || beneficiaryAllocationError || beneficiaryCaseError) && <p role="alert" className="mt-3 text-sm text-[#8c422c]">Some beneficiary workspace data could not be loaded: {beneficiaryRelationshipError || beneficiaryAllocationError || beneficiaryCaseError}</p>}
+            {(beneficiaryRelationshipError || beneficiaryWillEntriesError || beneficiaryCaseError) && <p role="alert" className="mt-3 text-sm text-[#8c422c]">Some beneficiary workspace data could not be loaded: {beneficiaryRelationshipError || beneficiaryWillEntriesError || beneficiaryCaseError}</p>}
             <div className="dashboard-welcome-badges">
-              <span><CheckCircle2 size={13} /> Role: {profileUser?.role ?? "Loading"}</span>
+              <span><CheckCircle2 size={13} /> Account role: {roleTitleMap[profileUser?.role ?? ""] ?? "Loading"}</span>
               <span><CheckCircle2 size={13} /> Account: {profileUser?.account_status ?? "Loading"}</span>
               <span><ShieldCheck size={13} /> Email: {profileUser?.email_verified ? "Verified" : "Pending"}</span>
             </div>
+            {collaborations.length > 0 && (
+              <div className="mt-4 rounded-lg border border-white/20 bg-white/10 p-3 text-sm text-white">
+                <p className="font-semibold">Accepted will-specific roles</p>
+                <ul className="mt-1 list-inside list-disc">
+                  {collaborations.map((collaboration) => (
+                    <li key={collaboration.id}>
+                      {roleTitleMap[collaboration.role] ?? collaboration.role}
+                      {collaboration.will_title ? ` · ${collaboration.will_title}` : ""}
+                    </li>
+                  ))}
+                </ul>
+                <p className="mt-2 text-xs text-white/80">These roles control access only for the listed wills. Your global account role above does not change.</p>
+              </div>
+            )}
           </div>
           <blockquote className="dashboard-welcome-quote">“A well-prepared will isn’t just about what you leave behind—it’s about peace of mind for those you love.”</blockquote>
         </div>
 
         {profileUser?.role === "LAWYER_VERIFIER" ? (
           <div className="dashboard-status-grid">
-            <DashboardMetricCard label="Assigned matters" value={loadingLawyerCases ? "Loading" : String(assignedLawyerCases.length)} note="Cases assigned to your verifier account" icon={Gavel} />
-            <DashboardMetricCard label="Open matters" value={loadingLawyerCases ? "Loading" : String(openLawyerCases.length)} note="Cases that still need a workflow decision" icon={Activity} tone="purple" />
+            <DashboardMetricCard label="Assigned wills" value={loadingAssignedWills ? "Loading" : String(assignedWills.length)} note="Accepted will-specific lawyer assignments" icon={Gavel} />
+            <DashboardMetricCard label="Open cases" value={loadingLawyerCases ? "Loading" : String(openLawyerCases.length)} note="Post-death cases awaiting a workflow decision" icon={Activity} tone="purple" />
             <DashboardMetricCard label="Approved cases" value={loadingLawyerCases ? "Loading" : String(assignedLawyerCases.filter((item) => item.status === "APPROVED").length)} note="Cases with an approved review outcome" icon={CheckCircle2} tone="cyan" />
             <DashboardMetricCard label="Will access" value="Read-only" note="Will contents remain unchanged by legal review" icon={LockKeyhole} tone="purple" />
           </div>
         ) : profileUser?.role === "BENEFICIARY" ? (
           <div className="dashboard-status-grid">
-            <DashboardMetricCard label="Claim status" value={loadingBeneficiaryCases ? "Loading" : latestBeneficiaryCase ? latestBeneficiaryCase.status.replaceAll("_", " ") : beneficiaryAllocations.length ? "Active" : beneficiaryRelationships.length ? "Awaiting release" : "No active claim"} note="Latest verification case or authorized allocation" icon={CheckCircle2} />
+            <DashboardMetricCard label="Claim status" value={loadingBeneficiaryCases ? "Loading" : latestBeneficiaryCase ? latestBeneficiaryCase.status.replaceAll("_", " ") : beneficiaryWillEntries.length ? "Active" : beneficiaryRelationships.length ? "Awaiting release" : "No active claim"} note="Latest verification case or authorized will entries" icon={CheckCircle2} />
             <DashboardMetricCard label="Identity verification" value={loadingRelationships ? "Loading" : beneficiaryRelationships.length && verifiedBeneficiaryRelationships === beneficiaryRelationships.length ? "Verified" : beneficiaryRelationships.length ? "Pending" : "Not started"} note="Email challenge is required before a release claim" icon={ShieldCheck} tone="purple" />
-            <DashboardMetricCard label="Released allocations" value={loadingBeneficiaryAllocations ? "Loading" : String(beneficiaryAllocations.length)} note="Individually authorized for this account" icon={Users} tone="cyan" />
+            <DashboardMetricCard label="Released will entries" value={loadingBeneficiaryWillEntries ? "Loading" : String(beneficiaryWillEntries.length)} note="Only entries matched to your beneficiary record" icon={Users} tone="cyan" />
             <DashboardMetricCard label="Private access" value="Restricted" note="No access to the full will or other beneficiaries' shares" icon={LockKeyhole} tone="purple" />
           </div>
         ) : profileUser?.role === "WITNESS" ? (
@@ -507,7 +555,7 @@ export default function DashboardPage() {
                   <h2 className="text-2xl font-semibold text-[#17372f]">My Will</h2>
                   <p className="mt-1 text-sm text-[#60776e]">Draft, review, and finalize your private digital will.</p>
                 </div>
-                <button type="button" onClick={() => router.push("/dashboard/wills?new=1")} className="inline-flex items-center gap-2 rounded-lg bg-[#176b5b] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#0f5548]">
+                <button type="button" onClick={() => router.push("/dashboard/wills?new=1")} className="dashboard-primary-action inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold">
                   <Plus size={16} /> New will
                 </button>
               </div>
@@ -539,6 +587,34 @@ export default function DashboardPage() {
               </div>}
             </div>
 
+            <section className="mt-6 rounded-xl border border-[#dce4df] bg-white p-6 shadow-sm" aria-labelledby="owner-verification-heading">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div>
+                  <h2 id="owner-verification-heading" className="text-xl font-semibold text-[#17372f]">Verification Status</h2>
+                  <p className="mt-1 text-sm text-[#60776e]">Track post-death verification started by the lawyer assigned to your will. This is separate from the lawyer’s review workspace.</p>
+                </div>
+                <Link href="/dashboard/verification" className="inline-flex items-center gap-2 rounded-lg border border-[#dce4df] px-4 py-2 text-sm font-semibold text-[#176b5b]">
+                  View verification cases <ArrowUpRight size={14} />
+                </Link>
+              </div>
+              {beneficiaryCaseError && <p role="alert" className="mt-4 text-sm text-[#8c422c]">{beneficiaryCaseError}</p>}
+              {loadingBeneficiaryCases ? <p className="mt-4 text-sm text-[#60776e]">Loading verification status...</p> : ownerVerificationCases.length === 0 ? (
+                <p className="mt-4 rounded-lg border border-dashed border-[#dce4df] p-4 text-sm text-[#60776e]">No verification cases have been initiated for your wills.</p>
+              ) : (
+                <ul className="mt-4 divide-y divide-[#e7ece9]">
+                  {ownerVerificationCases.slice(0, 3).map((item) => (
+                    <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                      <div>
+                        <p className="font-semibold text-[#17372f]">{item.will_title || `Case #${item.id}`}</p>
+                        <p className="mt-1 text-xs text-[#60776e]">{item.case_type.replaceAll("_", " ")} · Updated {new Date(item.updated_at).toLocaleDateString()}</p>
+                      </div>
+                      <span className="rounded-full bg-[#eef4f1] px-3 py-1 text-xs font-semibold text-[#176b5b]">{item.status.replaceAll("_", " ")}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
             <div id="people" className="dashboard-people-heading">
               <div>
                 <h2 className="text-2xl font-semibold text-[#17372f]">Estate Collaborators & Invitations</h2>
@@ -549,7 +625,7 @@ export default function DashboardPage() {
               <button
                 type="button"
                 onClick={() => { setShowInviteModal(true); setInviteError(""); setInviteSuccess(""); setInviteForm((current) => ({ ...current, will: current.will || wills.find((will) => will.status === "DRAFT")?.id || wills[0]?.id || "" })); }}
-                className="inline-flex items-center gap-2 rounded-lg bg-[#176b5b] px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-[#0f5548]"
+                className="dashboard-primary-action inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold shadow-sm"
               >
                 <UserPlus size={16} /> Invite Collaborator
               </button>
@@ -624,30 +700,55 @@ export default function DashboardPage() {
         )}
 
         {hasLawyerWorkspace && (
-          <div id="role-workspace" className="mt-10 rounded-xl border border-[#dce4df] bg-white p-6 shadow-sm">
+          <div id="role-workspace" className="mt-10 space-y-5">
+            <section className="rounded-xl border border-[#dce4df] bg-white p-6 shadow-sm">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div>
-                <h2 className="text-xl font-semibold text-[#17372f]">Assigned verification matters</h2>
-                <p className="mt-1 text-sm text-[#60776e]">Review only cases assigned to your account. Authorized will access is read-only.</p>
+                <h2 className="text-xl font-semibold text-[#17372f]">Wills assigned to you</h2>
+                <p className="mt-1 text-sm text-[#60776e]">Accepted lawyer invitations appear here. Will access is read-only.</p>
               </div>
-              <Link href="/dashboard/verification" className="inline-flex items-center gap-2 rounded-lg bg-[#176b5b] px-4 py-2.5 text-sm font-semibold text-white">Open review workspace <ArrowUpRight size={14} /></Link>
+              <div className="flex flex-wrap gap-2">
+                <Link href="/dashboard/assigned-wills" className="dashboard-primary-action inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold">Open Review Workspace <ArrowUpRight size={14} /></Link>
+                <Link href="/dashboard/verification" className="inline-flex items-center gap-2 rounded-lg border border-[#dce4df] px-4 py-2.5 text-sm font-semibold text-[#176b5b]">Verify Will <ArrowUpRight size={14} /></Link>
+              </div>
             </div>
-            {lawyerCaseError && <p role="alert" className="mt-4 rounded-lg bg-[#fff3ed] p-3 text-sm text-[#8c422c]">{lawyerCaseError}</p>}
-            {loadingLawyerCases ? <p className="mt-5 text-sm text-[#60776e]">Loading assigned cases...</p> : openLawyerCases.length === 0 ? (
-              <p className="mt-5 rounded-lg border border-dashed border-[#dce4df] p-5 text-sm text-[#60776e]">No open cases are currently assigned to you.</p>
+            {assignedWillsError && <p role="alert" className="mt-4 rounded-lg bg-[#fff3ed] p-3 text-sm text-[#8c422c]">{assignedWillsError}</p>}
+            {loadingAssignedWills ? <p className="mt-5 text-sm text-[#60776e]">Loading assigned wills...</p> : assignedWills.length === 0 ? (
+              <p className="mt-5 rounded-lg border border-dashed border-[#dce4df] p-5 text-sm text-[#60776e]">No accepted lawyer invitation is linked to {profileUser?.email || "this account"}. Check the invited email address and accept the invitation.</p>
             ) : (
               <div className="mt-5 divide-y divide-[#e7ece9]">
-                {openLawyerCases.slice(0, 5).map((item) => (
-                  <article key={item.id} className="flex flex-wrap items-center justify-between gap-3 py-4">
+                {assignedWills.slice(0, 5).map((will) => (
+                  <article key={will.id} className="flex flex-wrap items-center justify-between gap-3 py-4">
                     <div>
-                      <p className="font-semibold text-[#17372f]">Case #{item.id} · {item.case_type.replaceAll("_", " ")}</p>
-                      <p className="mt-1 text-xs text-[#60776e]">{item.submission_type.replaceAll("_", " ")} · Updated {new Date(item.updated_at).toLocaleDateString()}</p>
+                      <p className="font-semibold text-[#17372f]">{will.title}</p>
+                      <p className="mt-1 text-xs text-[#60776e]">Will owner: {will.owner_display_name} · {will.status}</p>
                     </div>
-                    <span className="rounded-full bg-[#eef4f1] px-3 py-1 text-xs font-semibold text-[#176b5b]">{item.status.replaceAll("_", " ")}</span>
+                    <Link href="/dashboard/assigned-wills" className="text-sm font-semibold text-[#176b5b]">Open will <ArrowUpRight size={13} className="inline" /></Link>
                   </article>
                 ))}
               </div>
             )}
+            </section>
+            <section className="rounded-xl border border-[#dce4df] bg-white p-6 shadow-sm">
+              <h2 className="text-xl font-semibold text-[#17372f]">Post-death verification cases</h2>
+              <p className="mt-1 text-sm text-[#60776e]">Cases are created when you start verification for an assigned finalized will.</p>
+              {lawyerCaseError && <p role="alert" className="mt-4 rounded-lg bg-[#fff3ed] p-3 text-sm text-[#8c422c]">{lawyerCaseError}</p>}
+              {loadingLawyerCases ? <p className="mt-5 text-sm text-[#60776e]">Loading verification cases...</p> : openLawyerCases.length === 0 ? (
+                <p className="mt-5 rounded-lg border border-dashed border-[#dce4df] p-5 text-sm text-[#60776e]">No open verification cases. Your assigned wills are listed separately above.</p>
+              ) : (
+                <div className="mt-5 divide-y divide-[#e7ece9]">
+                  {openLawyerCases.slice(0, 5).map((item) => (
+                    <article key={item.id} className="flex flex-wrap items-center justify-between gap-3 py-4">
+                      <div>
+                        <p className="font-semibold text-[#17372f]">{item.will_title || `Case #${item.id}`}</p>
+                        <p className="mt-1 text-xs text-[#60776e]">Case #{item.id} · Updated {new Date(item.updated_at).toLocaleDateString()}</p>
+                      </div>
+                      <span className="rounded-full bg-[#eef4f1] px-3 py-1 text-xs font-semibold text-[#176b5b]">{item.status.replaceAll("_", " ")}</span>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
           </div>
         )}
 
@@ -659,6 +760,7 @@ export default function DashboardPage() {
                 <div>
                 <h2 className="text-xl font-semibold text-[#17372f]">Witness workspace</h2>
                 <p className="mt-1 text-sm leading-6 text-[#60776e]">Review invitations assigned to this account. A response records your statement only; it is not an electronic signature or legal validation.</p>
+                <Link href="/dashboard/witness-confirmations" className="dashboard-primary-action mt-3 inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold">Death verification confirmation requests <ArrowUpRight size={13} /></Link>
                 <Link href="/profile" className="mt-4 inline-flex items-center gap-2 text-sm font-semibold text-[#176b5b] hover:underline">Review your witness profile <ArrowUpRight size={13} /></Link>
                 </div>
               </div>
@@ -669,7 +771,7 @@ export default function DashboardPage() {
             {loadingWitnessAssignments ? (
               <p className="mt-5 text-sm text-[#60776e]">Loading your witness assignments...</p>
             ) : witnessAssignments.length === 0 ? (
-              <p className="mt-5 rounded-lg border border-dashed border-[#dce4df] p-5 text-sm text-[#60776e]">No accepted will-specific witness assignments are linked to this account yet.</p>
+              <p className="mt-5 rounded-lg border border-dashed border-[#dce4df] p-5 text-sm text-[#60776e]">No accepted witness invitation is linked to {profileUser?.email || "this account"}. Ask the owner to invite this exact email, then accept the invitation link.</p>
             ) : (
               <div className="mt-5 divide-y divide-[#e7ece9]">
                 {witnessAssignments.map((assignment) => (
@@ -688,7 +790,7 @@ export default function DashboardPage() {
                           <input type="checkbox" checked={witnessConfirmationId === assignment.invitation_id} onChange={(event) => setWitnessConfirmationId(event.target.checked ? assignment.invitation_id : null)} />
                           I personally observed the will owner sign this finalized version.
                         </label>
-                        <button type="button" disabled={witnessBusyId === assignment.invitation_id || witnessConfirmationId !== assignment.invitation_id} onClick={() => handleWitnessResponse(assignment, "ATTESTED")} className="rounded-lg bg-[#176b5b] px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">
+                        <button type="button" disabled={witnessBusyId === assignment.invitation_id || witnessConfirmationId !== assignment.invitation_id} onClick={() => handleWitnessResponse(assignment, "ATTESTED")} className="dashboard-primary-action rounded-lg px-3 py-2 text-xs font-semibold disabled:opacity-50">
                           {witnessBusyId === assignment.invitation_id ? "Saving..." : "Confirm observed signing"}
                         </button>
                         <button type="button" disabled={witnessBusyId === assignment.invitation_id} onClick={() => handleWitnessResponse(assignment, "DECLINED")} className="rounded-lg border border-[#dce4df] px-3 py-2 text-xs font-semibold text-[#60776e] disabled:opacity-50">Decline</button>
@@ -737,19 +839,19 @@ export default function DashboardPage() {
             <section className="mt-6 rounded-xl border border-[#e7ece9] p-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h3 className="font-semibold text-[#17372f]">Authorized allocations</h3>
-                  <p className="mt-1 text-sm text-[#60776e]">Only individually authorized shares appear in your allocation workspace.</p>
+                  <h3 className="font-semibold text-[#17372f]">Your authorized will entries</h3>
+                  <p className="mt-1 text-sm text-[#60776e]">Only entries matched to your beneficiary record are shown here.</p>
                 </div>
-                <Link href="/dashboard/beneficiary-allocations" className="inline-flex items-center gap-2 rounded-lg bg-[#176b5b] px-4 py-2 text-sm font-semibold text-white">View allocations <ChevronRight size={14} /></Link>
+                <Link href="/dashboard/beneficiary-allocations" className="inline-flex items-center gap-2 rounded-lg bg-[#176b5b] px-4 py-2 text-sm font-semibold text-white">View will information <ChevronRight size={14} /></Link>
               </div>
-              {beneficiaryAllocationError && <p role="alert" className="mt-4 text-sm text-[#8c422c]">{beneficiaryAllocationError}</p>}
-              {loadingBeneficiaryAllocations ? <p className="mt-4 text-sm text-[#60776e]">Loading released allocations...</p> : beneficiaryAllocations.length === 0 ? (
-                <p className="mt-4 text-sm text-[#60776e]">No allocation has been authorized for release to your account.</p>
+              {beneficiaryWillEntriesError && <p role="alert" className="mt-4 text-sm text-[#8c422c]">{beneficiaryWillEntriesError}</p>}
+              {loadingBeneficiaryWillEntries ? <p className="mt-4 text-sm text-[#60776e]">Loading your authorized will entries...</p> : beneficiaryWillEntries.length === 0 ? (
+                <p className="mt-4 text-sm text-[#60776e]">No will entries have been authorized for your account.</p>
               ) : (
                 <ul className="mt-4 divide-y divide-[#e7ece9]">
-                  {beneficiaryAllocations.slice(0, 3).map((allocation) => (
-                    <li key={allocation.id} className="flex flex-wrap justify-between gap-2 py-3 text-sm">
-                      <span><strong className="text-[#17372f]">{allocation.will_title}</strong><small className="ml-2 text-[#60776e]">{allocation.allocation_type.replaceAll("_", " ")}</small></span>
+                  {beneficiaryWillEntries.slice(0, 3).map((record) => (
+                    <li key={record.release_id} className="flex flex-wrap justify-between gap-2 py-3 text-sm">
+                      <span><strong className="text-[#17372f]">{record.beneficiary_name}</strong><small className="ml-2 text-[#60776e]">{record.gifts.map((gift) => gift.description).filter(Boolean).join("; ")}</small></span>
                       <span className="text-xs font-semibold text-[#176b5b]">Authorized</span>
                     </li>
                   ))}
@@ -792,9 +894,10 @@ export default function DashboardPage() {
           <div className="dashboard-template-middle">
             <section className="dashboard-quick-actions">
               <h2><Zap size={16} /> Quick Actions</h2>
-              {hasLawyerWorkspace && <Link href="/dashboard/verification" className="dashboard-quick-action"><span className="dashboard-quick-icon"><Gavel size={16} /></span><span><strong>Review Assigned Cases</strong><small>Open your legal verification workspace</small></span><ChevronRight size={14} /></Link>}
-              {hasBeneficiaryWorkspace && <Link href="/dashboard/beneficiary-allocations" className="dashboard-quick-action"><span className="dashboard-quick-icon"><LockKeyhole size={16} /></span><span><strong>View Released Allocations</strong><small>Open only shares authorized for you</small></span><ChevronRight size={14} /></Link>}
-              {hasWitnessWorkspace && <Link href="/dashboard#role-workspace" className="dashboard-quick-action"><span className="dashboard-quick-icon"><UserCheck size={16} /></span><span><strong>Witness Workspace</strong><small>Review your will-specific attestation requests</small></span><ChevronRight size={14} /></Link>}
+              {hasLawyerWorkspace && <Link href="/dashboard/assigned-wills" className="dashboard-quick-action"><span className="dashboard-quick-icon"><Gavel size={16} /></span><span><strong>Open Review Workspace</strong><small>Read assigned wills and authorized documents</small></span><ChevronRight size={14} /></Link>}
+              {hasLawyerWorkspace && <Link href="/dashboard/verification" className="dashboard-quick-action"><span className="dashboard-quick-icon"><ShieldCheck size={16} /></span><span><strong>Verify Will</strong><small>Work on assigned post-death verification cases</small></span><ChevronRight size={14} /></Link>}
+              {hasBeneficiaryWorkspace && <Link href="/dashboard/beneficiary-allocations" className="dashboard-quick-action"><span className="dashboard-quick-icon"><LockKeyhole size={16} /></span><span><strong>View My Will Information</strong><small>Open only entries authorized for you</small></span><ChevronRight size={14} /></Link>}
+              {hasWitnessWorkspace && <Link href="/dashboard/witness-confirmations" className="dashboard-quick-action"><span className="dashboard-quick-icon"><UserCheck size={16} /></span><span><strong>Death Verification Requests</strong><small>Confirm or dispute a request after legal review</small></span><ChevronRight size={14} /></Link>}
               <Link href="/profile" className="dashboard-quick-action"><span className="dashboard-quick-icon"><UserRound size={16} /></span><span><strong>Update Profile</strong><small>Manage your personal information</small></span><ChevronRight size={14} /></Link>
               <Link href="/profile#change-password" className="dashboard-quick-action"><span className="dashboard-quick-icon"><KeyRound size={16} /></span><span><strong>Change Password</strong><small>Keep your account secure</small></span><ChevronRight size={14} /></Link>
               <Link href="/forgot-password" className="dashboard-quick-action"><span className="dashboard-quick-icon"><LockKeyhole size={16} /></span><span><strong>Password Reset</strong><small>Reset your password if forgotten</small></span><ChevronRight size={14} /></Link>
@@ -892,10 +995,10 @@ export default function DashboardPage() {
                   onChange={(e) => setInviteForm({ ...inviteForm, role: e.target.value as InvitationRole })}
                   className="mt-1.5 w-full rounded-lg border border-[#dce4df] bg-white p-2.5 text-sm"
                 >
-                  <option value="WITNESS">Witness (To attest and sign your will)</option>
+                  <option value="WITNESS">Witness (Confirms you wrote this will)</option>
                   <option value="LAWYER_VERIFIER">Lawyer / Legal Verifier (Authorized practitioner)</option>
-                </select>
-              </div>
+                  </select>
+                  </div>
 
               <div>
                 <label className="block text-xs font-semibold text-[#17372f]">Email Address</label>

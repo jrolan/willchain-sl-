@@ -109,10 +109,15 @@ class WillSerializer(serializers.ModelSerializer):
 
 
 class LawyerWillReadOnlySerializer(serializers.ModelSerializer):
+    owner_display_name = serializers.SerializerMethodField()
+
     class Meta:
         model = Will
-        fields = ('title', 'content', 'status', 'version', 'finalized_at')
+        fields = ('id', 'owner_display_name', 'title', 'content', 'status', 'version', 'created_at', 'finalized_at')
         read_only_fields = fields
+
+    def get_owner_display_name(self, obj):
+        return f'{obj.owner.first_name} {obj.owner.last_name}'.strip() or 'Will owner'
 
 
 class WitnessAssignmentSerializer(serializers.Serializer):

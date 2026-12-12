@@ -1,4 +1,4 @@
-import type { AuthResponse, Invitation, InvitationDetail, User } from "@/types/auth";
+import type { AuthResponse, Invitation, InvitationDetail, InvitationStatus, User, WalletStatus } from "@/types/auth";
 import type { Will, WillPayload } from "@/types/wills";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1";
@@ -111,10 +111,10 @@ export async function register(payload: Record<string, string>): Promise<{ data:
   return request("/auth/register/", { method: "POST", body: JSON.stringify(payload) });
 }
 
-export async function login(email: string, password: string): Promise<User> {
+export async function login(email: string, password: string, invitationToken?: string): Promise<User> {
   const response = await request<AuthResponse>("/auth/login/", {
     method: "POST",
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ email, password, ...(invitationToken ? { invitation_token: invitationToken } : {}) }),
   });
   accessToken = response.data.access;
   return response.data.user;
@@ -172,6 +172,40 @@ export async function changePassword(payload: { current_password: string; new_pa
   });
 }
 
+export interface WalletChallenge {
+  challenge_id: number;
+  address: string;
+  chain_id: number;
+  purpose: "LINK" | "REPLACE" | "UNLINK";
+  message: string;
+  expires_at: string;
+}
+
+export async function getWalletStatus(): Promise<{ data: WalletStatus }> {
+  return request("/auth/wallet/status/");
+}
+
+export async function createWalletChallenge(address: string, purpose: "LINK" | "REPLACE" | "UNLINK" = "LINK"): Promise<{ data: WalletChallenge }> {
+  return request("/auth/wallet/challenge/", {
+    method: "POST",
+    body: JSON.stringify({ address, purpose }),
+  });
+}
+
+export async function verifyWalletSignature(payload: { challenge_id: number; address: string; signature: string }): Promise<{ data: User; message: string }> {
+  return request("/auth/wallet/verify/", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function requestWalletRecovery(requestedAddress: string, reason = ""): Promise<{ data: { id: number; status: string; requested_address: string; requested_at: string; eligible_at: string }; message: string }> {
+  return request("/auth/wallet/recovery/request/", {
+    method: "POST",
+    body: JSON.stringify({ requested_address: requestedAddress, reason }),
+  });
+}
+
 export async function forgotPassword(email: string): Promise<{ message: string }> {
   return request("/auth/forgot-password/", {
     method: "POST",
@@ -208,11 +242,30 @@ export async function getInvitationDetail(token: string): Promise<{ data: Invita
   return request(`/auth/invitations/accept/?token=${encodeURIComponent(token)}`);
 }
 
-export async function acceptInvitation(payload: { token: string; email?: string; first_name?: string; last_name?: string; phone_number?: string; password?: string; password_confirmation?: string }): Promise<{ data: User; message: string }> {
-  return request<{ data: User; message: string }>("/auth/invitations/accept/", {
+export async function getRoleInvitationDetail(role: "lawyer" | "witness", token: string): Promise<{ data: InvitationDetail }> {
+  return request(`/auth/invitations/${role}/${encodeURIComponent(token)}/`);
+}
+
+export async function acceptInvitation(payload: { token: string; action?: "RESEND_VERIFICATION"; email?: string; first_name?: string; last_name?: string; phone_number?: string; password?: string; password_confirmation?: string }): Promise<{ data: User | null; message: string; verification_sent?: boolean }> {
+  return request<{ data: User | null; message: string; verification_sent?: boolean }>("/auth/invitations/accept/", {
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+export async function acceptRoleInvitation(role: "lawyer" | "witness", token: string, payload: Omit<Parameters<typeof acceptInvitation>[0], "token">): Promise<{ data: User | null; message: string; verification_sent?: boolean }> {
+  return request(`/auth/invitations/${role}/${encodeURIComponent(token)}/`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function resendInvitation(id: number): Promise<{ data: Invitation; message: string }> {
+  return request(`/auth/invitations/${id}/resend/`, { method: "POST" });
+}
+
+export async function revokeInvitation(id: number): Promise<{ data: { id: number; status: InvitationStatus }; message: string }> {
+  return request(`/auth/invitations/${id}/revoke/`, { method: "POST" });
 }
 
 export async function getMyCollaborations(): Promise<{ data: Invitation[] }> {
@@ -263,7 +316,18 @@ export async function updateWill(id: number, payload: WillPayload): Promise<{ da
   });
 }
 
-export async function finalizeWill(id: number): Promise<{ data: Will; message: string }> {
+export async function finalizeWill(id: number): Promise<{
+  data: Will & {
+    workflow_registration?: {
+      status: string;
+      typed_data: import("@/lib/workflow-wallet.mjs").WorkflowTypedData | null;
+      transaction_hash?: string | null;
+      confirmations?: number;
+    };
+  };
+  message: string;
+  workflow_error?: string;
+}> {
   return request(`/wills/${id}/finalize/`, {
     method: "POST",
   });

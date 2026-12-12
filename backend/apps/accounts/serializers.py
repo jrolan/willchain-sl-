@@ -11,6 +11,20 @@ from .models import Invitation, User
 
 
 class UserSerializer(serializers.ModelSerializer):
+    wallet_status = serializers.SerializerMethodField()
+
+    def get_wallet_status(self, obj):
+        identity = obj.wallet_identities.filter(is_active=True).first()
+        pending_recovery = obj.wallet_recovery_requests.filter(status='PENDING').first()
+        return {
+            'required': obj.role != User.Role.ADMINISTRATOR,
+            'linked': identity is not None,
+            'address': identity.address if identity else None,
+            'wallet_type': identity.wallet_type if identity else None,
+            'chain_id': identity.chain_id if identity else None,
+            'recovery_pending': pending_recovery is not None,
+        }
+
     class Meta:
         model = User
         fields = (
@@ -26,6 +40,7 @@ class UserSerializer(serializers.ModelSerializer):
             'email_verified',
             'created_at',
             'updated_at',
+            'wallet_status',
         )
         read_only_fields = (
             'id',
@@ -36,6 +51,7 @@ class UserSerializer(serializers.ModelSerializer):
             'email_verified',
             'created_at',
             'updated_at',
+            'wallet_status',
         )
 
     def validate_avatar(self, value):
@@ -79,11 +95,20 @@ class RegistrationSerializer(serializers.Serializer):
 class LoginSerializer(serializers.Serializer):
     email = serializers.EmailField()
     password = serializers.CharField(write_only=True, trim_whitespace=False)
+    invitation_token = serializers.CharField(required=False, write_only=True, trim_whitespace=False)
 
     def validate(self, attrs):
         user = authenticate(email=attrs['email'].lower(), password=attrs['password'])
         if not user or user.account_status != User.AccountStatus.ACTIVE or not user.email_verified:
             raise serializers.ValidationError('Invalid credentials or inactive account.')
+        invitation_token = attrs.get('invitation_token')
+        if invitation_token:
+            invitation = Invitation.objects.filter(
+                token_hash=Invitation.hash_token(invitation_token),
+                email__iexact=user.email,
+            ).first()
+            if not invitation or not invitation.is_valid():
+                raise serializers.ValidationError({'invitation_token': 'Invitation is invalid or expired.'})
         attrs['user'] = user
         return attrs
 
@@ -97,6 +122,31 @@ class GoogleIdTokenSerializer(serializers.Serializer):
             raise serializers.ValidationError({'id_token': 'Google ID token is required.'})
         attrs['id_token'] = value
         return attrs
+
+
+class WalletChallengeSerializer(serializers.Serializer):
+    address = serializers.CharField(max_length=42)
+    purpose = serializers.ChoiceField(
+        choices=(('LINK', 'Link wallet'), ('REPLACE', 'Replace wallet'), ('UNLINK', 'Unlink wallet')),
+        required=False,
+        default='LINK',
+    )
+
+
+class WalletVerifySerializer(serializers.Serializer):
+    challenge_id = serializers.IntegerField(min_value=1)
+    address = serializers.CharField(max_length=42)
+    signature = serializers.CharField(max_length=132)
+
+
+class WalletRecoveryRequestSerializer(serializers.Serializer):
+    requested_address = serializers.CharField(max_length=42)
+    reason = serializers.CharField(max_length=2000, required=False, allow_blank=True)
+
+
+class WalletRecoveryReviewSerializer(serializers.Serializer):
+    action = serializers.ChoiceField(choices=(('APPROVED', 'Approve'), ('REJECTED', 'Reject')))
+    review_notes = serializers.CharField(max_length=2000, required=False, allow_blank=True)
 
 
 class ChangePasswordSerializer(serializers.Serializer):
@@ -193,6 +243,13 @@ class InvitationSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({'will': 'Archived wills cannot receive collaborator invitations.'})
         if request and request.user.email.lower() == email:
             raise serializers.ValidationError({'email': 'You cannot invite yourself.'})
+        if User.objects.filter(
+            email__iexact=email,
+            role__in=(User.Role.OWNER, User.Role.MEMBER),
+        ).exists():
+            raise serializers.ValidationError({
+                'email': 'This email belongs to a will owner account. Invite a different email for this role.'
+            })
         if Invitation.objects.filter(
             inviter=request.user if request else None,
             will=will,
@@ -205,9 +262,8 @@ class InvitationSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         validated_data['inviter'] = self.context['request'].user
-        raw_token = Invitation.generate_token()
+        raw_token = Invitation.generate_token() 
         validated_data['token_hash'] = Invitation.hash_token(raw_token)
         invitation = super().create(validated_data)
         self.context['raw_invitation_token'] = raw_token
         return invitation
-

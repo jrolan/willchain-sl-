@@ -1,0 +1,32 @@
+{
+  "layout_id": "C",
+  "description": "Sectioned geography and authority placement in a split two-page layout.",
+  "pdf": "extended_layout_C.pdf",
+  "pages": 2,
+  "synthetic_marking": "SYNTHETIC TEST DOCUMENT - NOT OFFICIAL",
+  "ground_truth": {
+    "deceased_name": "Mariama Test Kallon",
+    "deceased_first_name": "Mariama",
+    "deceased_middle_name": "Test",
+    "deceased_last_name": "Kallon",
+    "date_of_birth": "03 March 1967",
+    "date_of_death": "25 November 2026",
+    "gender": "FEMALE",
+    "age_at_death": "59",
+    "place_of_death": "Kenema",
+    "place_of_death_components": {
+      "country_state": "Sierra Leone",
+      "region": "Eastern Province",
+      "district": "Kenema",
+      "city": "Kenema"
+    },
+    "issue_date": "28 November 2026",
+    "issuing_authority": "Office of Vital Records - Kenema Civil Registry",
+    "certificate_reference_number": "C-442208"
+  },
+  "omitted": [
+    "entry_number",
+    "entry_date"
+  ],
+  "ambiguous": []
+}

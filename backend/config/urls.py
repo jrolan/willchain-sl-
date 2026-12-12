@@ -27,7 +27,9 @@ urlpatterns = [
     path('api/v1/', include('apps.documents.urls')),
     path('api/v1/wills/', include('apps.wills.urls')),
     path('api/v1/verification/', include('apps.verification.urls')),
+    path('api/v1/ai/', include('apps.ai_services.urls')),
     path('api/v1/', include('apps.integrity.urls')),
+    path('api/v1/workflow/', include('apps.workflow.urls')),
 ]
 
 if settings.DEBUG:

@@ -30,6 +30,11 @@ class WillBeneficiary(models.Model):
         VERIFIED = 'VERIFIED', 'Verified'
         REJECTED = 'REJECTED', 'Rejected'
 
+    class WillEntryReviewStatus(models.TextChoices):
+        PENDING = 'PENDING', 'Pending review'
+        VERIFIED = 'VERIFIED', 'Verified'
+        WITHHELD = 'WITHHELD', 'Withheld'
+
     will = models.ForeignKey(
         Will,
         on_delete=models.CASCADE,
@@ -44,6 +49,7 @@ class WillBeneficiary(models.Model):
     )
     normalized_email = models.EmailField(db_index=True)
     full_name = models.CharField(max_length=200, blank=True)
+    phone_number = models.CharField(max_length=30, blank=True)
     relationship_type = models.CharField(
         max_length=32,
         choices=RelationshipType.choices,
@@ -66,6 +72,27 @@ class WillBeneficiary(models.Model):
     identity_verification_expires_at = models.DateTimeField(null=True, blank=True)
     identity_verification_code_hash = models.CharField(max_length=128, null=True, blank=True)
     identity_verified_at = models.DateTimeField(null=True, blank=True)
+    will_entry_review_status = models.CharField(
+        max_length=16,
+        choices=WillEntryReviewStatus.choices,
+        default=WillEntryReviewStatus.PENDING,
+        db_index=True,
+    )
+    will_entry_reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='reviewed_beneficiary_will_entries',
+    )
+    will_entry_reviewed_case = models.ForeignKey(
+        'verification.VerificationCase',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='reviewed_beneficiary_will_entries',
+    )
+    will_entry_reviewed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     accepted_at = models.DateTimeField(null=True, blank=True)

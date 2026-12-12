@@ -68,10 +68,52 @@ test("Structured will content renders as readable document text for final export
 
   assert.match(exported, /My Last Will and Testament/);
   assert.match(exported, /Testator/);
-  assert.match(exported, /Beneficiaries/);
+  assert.match(exported, /BENEFICIARIES/);
   assert.match(exported, /Family home/);
   assert.match(exported, /Jane Doe/);
   assert.match(exported, /Check everything carefully/);
+});
+
+test("Legal will export separates beneficiaries, repeated gifts, and signature placeholders", () => {
+  const will = {
+    title: "Roland Will",
+    status: "DRAFT",
+    content: {
+      testator: { full_name: "John Roland", national_id: "SL-123" },
+      family: {
+        spouse_or_partner: "Mary Johnson",
+        children: [{ full_name: "David Johnson" }, { full_name: "Sarah Johnson" }],
+      },
+      executor: { full_name: "James Williams", relationship: "Family friend" },
+      beneficiaries: [{ full_name: "David Johnson" }, { full_name: "Sarah Johnson" }],
+      gifts: [
+        { beneficiary_name: "David Johnson", description: "Toyota Corolla 2018" },
+        { beneficiary_name: "David Johnson", description: "Gold watch" },
+        { beneficiary_name: "Sarah Johnson", description: "Le 20,000" },
+      ],
+      residual_estate: "Remaining estate to be shared equally.",
+      funeral_wishes: "Private family service.",
+      digital_assets_notes: "Provide access instructions to the executor.",
+    },
+    collaborators: [
+      { role: "WITNESS", email: "witness@example.test", status: "PENDING" },
+      { role: "LAWYER_VERIFIER", email: "lawyer@example.test", status: "ACCEPTED" },
+    ],
+  };
+
+  const text = buildWillDocumentText(will);
+  const html = buildWillDocumentHtml(will);
+
+  assert.ok(text.indexOf("SECTION 4 — BENEFICIARIES") < text.indexOf("SECTION 5 — SPECIFIC GIFTS"));
+  assert.equal((text.match(/David Johnson\n   Gift:/g) ?? []).length, 2);
+  assert.match(text, /SECTION 9 — LEGAL COLLABORATORS[\s\S]*Witness: witness@example\.test — PENDING/);
+  assert.match(text, /Testator signature: Not recorded/);
+  assert.match(text, /Date of execution: Not recorded/);
+  assert.match(text, /SECTION 6 — RESIDUARY ESTATE[\s\S]*Remaining estate to be shared equally\./);
+  assert.match(text, /SECTION 8 — DIGITAL ASSETS[\s\S]*Provide access instructions to the executor\./);
+  assert.match(html, /SECTION 4 — BENEFICIARIES/);
+  assert.match(html, /SECTION 5 — SPECIFIC GIFTS AND BEQUESTS/);
+  assert.match(html, /@page\{size:A4/);
 });
 
 test("Rich pasted will content keeps formatting in exports and escapes unsafe markup", () => {

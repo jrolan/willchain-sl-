@@ -10,12 +10,18 @@ export default function VerifyAccountPage() {
   const [message, setMessage] = useState("Verifying your account...");
   const [isSuccess, setIsSuccess] = useState(false);
   const [hasPendingReleaseClaim, setHasPendingReleaseClaim] = useState(false);
+  const [invitationDestination, setInvitationDestination] = useState<string | null>(null);
 
   useEffect(() => {
     setHasPendingReleaseClaim(Boolean(localStorage.getItem("willchain_release_claim_token")));
     const params = new URLSearchParams(window.location.search);
     const uid = params.get("uid") ?? "";
     const token = params.get("token") ?? "";
+    const inviteToken = params.get("invite_token") ?? "";
+    const inviteRole = params.get("invite_role") ?? "";
+    if (inviteToken && (inviteRole === "lawyer" || inviteRole === "witness")) {
+      setInvitationDestination(`/invite/${inviteRole}/${encodeURIComponent(inviteToken)}`);
+    }
 
     if (!uid || !token) {
       setMessage("Verification link is invalid or missing required parameters.");
@@ -33,8 +39,11 @@ export default function VerifyAccountPage() {
       });
   }, []);
 
+  const continueHref = invitationDestination ?? (hasPendingReleaseClaim ? "/login?next=%2Fbeneficiary%2Frelease" : "/login");
+  const continueLabel = invitationDestination ? "Return to your invitation" : "Continue to sign in";
+
   return <AuthShell eyebrow="Identity verification" title={isSuccess ? "Your account is verified." : "Account verification"} description={message}>
     <div className={`verification-result ${isSuccess ? "is-success" : ""}`} role="status">{message}</div>
-    <Link className="verification-link" href={hasPendingReleaseClaim ? "/login?next=%2Fbeneficiary%2Frelease" : "/login"}>Continue to sign in <span aria-hidden="true">→</span></Link>
+    <Link className="verification-link" href={continueHref}>{continueLabel} <span aria-hidden="true">→</span></Link>
   </AuthShell>;
 }

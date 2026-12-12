@@ -45,10 +45,13 @@ export interface Will {
 }
 
 export interface LawyerWillContent {
+  id: number;
+  owner_display_name: string;
   title: string;
   content: WillContent;
   status: WillStatus;
   version: number;
+  created_at: string;
   finalized_at: string | null;
 }
 

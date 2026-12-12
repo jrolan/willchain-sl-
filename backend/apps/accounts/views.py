@@ -1,4 +1,5 @@
 import secrets
+from datetime import timedelta
 
 from django.conf import settings
 from django.contrib.auth.tokens import default_token_generator
@@ -15,8 +16,8 @@ from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from apps.audit.models import AuditEvent
-from .models import Invitation, User
-from .permissions import IsActiveAccount, IsOwner, IsTestator
+from .models import Invitation, User, WalletChallenge, WalletIdentity, WalletRecoveryRequest
+from .permissions import IsActiveAccount, IsAdministrator, IsOwner, IsTestator
 from .serializers import (
 	ChangePasswordSerializer,
 	ForgotPasswordSerializer,
@@ -27,6 +28,10 @@ from .serializers import (
 	ResetPasswordSerializer,
 	UserSerializer,
 	VerifyEmailSerializer,
+	WalletChallengeSerializer,
+	WalletRecoveryRequestSerializer,
+	WalletRecoveryReviewSerializer,
+	WalletVerifySerializer,
 )
 from .services import (
 	change_password,
@@ -35,10 +40,16 @@ from .services import (
 	send_invitation_email,
 	send_password_reset,
 	verify_google_id_token,
+	normalize_evm_address,
+	verify_wallet_signature,
 )
 
 REFRESH_COOKIE_NAME = 'willchain_refresh'
 REFRESH_COOKIE_MAX_AGE = 7 * 24 * 60 * 60
+PUBLIC_INVITATION_ROLES = {
+	'lawyer': Invitation.RoleChoices.LAWYER_VERIFIER,
+	'witness': Invitation.RoleChoices.WITNESS,
+}
 
 
 def set_refresh_cookie(response, refresh_token):
@@ -147,6 +158,7 @@ class RefreshView(APIView):
 
 class LogoutView(APIView):
 	permission_classes = (IsActiveAccount,)
+	wallet_onboarding_exempt = True
 
 	def post(self, request):
 		raw_refresh = request.COOKIES.get(REFRESH_COOKIE_NAME)
@@ -168,6 +180,7 @@ class LogoutView(APIView):
 class MeView(generics.RetrieveUpdateAPIView):
 	serializer_class = UserSerializer
 	permission_classes = (IsActiveAccount, IsOwner)
+	wallet_onboarding_exempt = True
 
 	def get_object(self):
 		obj = self.request.user
@@ -190,6 +203,7 @@ class MeView(generics.RetrieveUpdateAPIView):
 
 class ChangePasswordView(APIView):
 	permission_classes = (IsActiveAccount,)
+	wallet_onboarding_exempt = True
 
 	def post(self, request):
 		serializer = ChangePasswordSerializer(data=request.data, context={'request': request})
@@ -319,6 +333,51 @@ class InvitationListView(generics.ListCreateAPIView):
 			},
 			status=status.HTTP_201_CREATED,
 		)
+
+
+class InvitationResendView(APIView):
+	"""Owner-only resend that atomically replaces a pending invitation token."""
+	permission_classes = (IsActiveAccount, IsTestator)
+	throttle_scope = 'auth'
+
+	@transaction.atomic
+	def post(self, request, pk):
+		invitation = Invitation.objects.select_for_update().filter(
+			pk=pk,
+			inviter=request.user,
+			role__in=(Invitation.RoleChoices.WITNESS, Invitation.RoleChoices.LAWYER_VERIFIER),
+		).first()
+		if not invitation:
+			return Response({'error': {'code': 'INVITATION_NOT_FOUND', 'message': 'Invitation not found.'}}, status=status.HTTP_404_NOT_FOUND)
+		if invitation.status != Invitation.Status.PENDING:
+			return Response({'error': {'code': 'INVITATION_NOT_RESENDABLE', 'message': 'Only pending invitations can be resent.'}}, status=status.HTTP_400_BAD_REQUEST)
+		raw_token = Invitation.generate_token()
+		invitation.token_hash = Invitation.hash_token(raw_token)
+		invitation.expires_at = timezone.now() + timedelta(days=7)
+		invitation.save(update_fields=['token_hash', 'expires_at', 'updated_at'])
+		AuditEvent.objects.create(
+			event_type=AuditEvent.EventType.INVITATION_SENT,
+			actor=request.user,
+			details={'invitation_id': invitation.pk, 'role': invitation.role, 'resent': True},
+		)
+		send_invitation_email(invitation, raw_token)
+		return Response({'data': InvitationSerializer(invitation).data, 'message': 'A replacement invitation link has been sent. The previous link is no longer valid.'})
+
+
+class InvitationRevokeView(APIView):
+	permission_classes = (IsActiveAccount, IsTestator)
+
+	@transaction.atomic
+	def post(self, request, pk):
+		invitation = Invitation.objects.select_for_update().filter(pk=pk, inviter=request.user).first()
+		if not invitation:
+			return Response({'error': {'code': 'INVITATION_NOT_FOUND', 'message': 'Invitation not found.'}}, status=status.HTTP_404_NOT_FOUND)
+		if invitation.status != Invitation.Status.PENDING:
+			return Response({'error': {'code': 'INVITATION_NOT_REVOCABLE', 'message': 'Only pending invitations can be revoked.'}}, status=status.HTTP_400_BAD_REQUEST)
+		invitation.status = Invitation.Status.REVOKED
+		invitation.token_hash = None
+		invitation.save(update_fields=['status', 'token_hash', 'updated_at'])
+		return Response({'data': {'id': invitation.pk, 'status': invitation.status}, 'message': 'Invitation revoked.'})
 
 
 class MyCollaborationsView(generics.ListAPIView):
@@ -477,6 +536,7 @@ class GoogleLoginView(APIView):
 
 class GoogleLinkView(APIView):
 	permission_classes = (IsActiveAccount,)
+	wallet_onboarding_exempt = True
 
 	def post(self, request):
 		serializer = GoogleIdTokenSerializer(data=request.data)
@@ -566,6 +626,7 @@ class GoogleLinkView(APIView):
 
 class GoogleUnlinkView(APIView):
 	permission_classes = (IsActiveAccount,)
+	wallet_onboarding_exempt = True
 
 	def post(self, request):
 		if not request.user.google_sub:
@@ -584,49 +645,501 @@ class GoogleUnlinkView(APIView):
 		return Response({'data': UserSerializer(request.user).data, 'message': 'Google account unlinked successfully.'})
 
 
-class AcceptInvitationView(APIView):
-	permission_classes = (permissions.AllowAny,)
+class WalletStatusView(APIView):
+	permission_classes = (IsActiveAccount,)
+	wallet_onboarding_exempt = True
 
 	def get(self, request):
-		token = request.query_params.get('token', '')
+		return Response({'data': UserSerializer(request.user).data['wallet_status']})
+
+
+class WalletChallengeView(APIView):
+	permission_classes = (IsActiveAccount,)
+	wallet_onboarding_exempt = True
+	throttle_scope = 'auth'
+
+	@transaction.atomic
+	def post(self, request):
+		serializer = WalletChallengeSerializer(data=request.data)
+		serializer.is_valid(raise_exception=True)
+		try:
+			address = normalize_evm_address(serializer.validated_data['address'])
+		except ValueError as exc:
+			return Response(
+				{'error': {'code': 'INVALID_WALLET_ADDRESS', 'message': str(exc)}},
+				status=status.HTTP_400_BAD_REQUEST,
+			)
+
+		purpose = serializer.validated_data['purpose']
+		if request.user.role == User.Role.ADMINISTRATOR:
+			return Response(
+				{'error': {'code': 'WALLET_NOT_REQUIRED', 'message': 'Administrators are exempt from wallet enrollment.'}},
+				status=status.HTTP_400_BAD_REQUEST,
+			)
+		if purpose == WalletChallenge.Purpose.LINK:
+			if request.user.wallet_identities.filter(is_active=True).exists():
+				return Response(
+					{'error': {'code': 'WALLET_ALREADY_LINKED', 'message': 'This account already has an active wallet.'}},
+					status=status.HTTP_409_CONFLICT,
+				)
+		else:
+			recovery = WalletRecoveryRequest.objects.select_for_update().filter(
+				user=request.user,
+				status=WalletRecoveryRequest.Status.APPROVED,
+			).order_by('-reviewed_at').first()
+			if not recovery:
+				return Response(
+					{'error': {'code': 'RECOVERY_NOT_APPROVED', 'message': 'Wallet replacement or unlinking requires approved recovery.'}},
+					status=status.HTTP_403_FORBIDDEN,
+				)
+			if timezone.now() < recovery.eligible_at:
+				return Response(
+					{'error': {'code': 'RECOVERY_HOLD_ACTIVE', 'message': 'The 72-hour recovery hold is still active.'}},
+					status=status.HTTP_409_CONFLICT,
+				)
+			if purpose == WalletChallenge.Purpose.REPLACE and address != recovery.requested_address:
+				return Response(
+					{'error': {'code': 'RECOVERY_ADDRESS_MISMATCH', 'message': 'The requested address does not match the approved recovery.'}},
+					status=status.HTTP_400_BAD_REQUEST,
+				)
+			if purpose == WalletChallenge.Purpose.UNLINK:
+				identity = request.user.wallet_identities.filter(is_active=True).first()
+				if not identity or address != identity.address:
+					return Response(
+						{'error': {'code': 'WALLET_ADDRESS_MISMATCH', 'message': 'Unlinking must use the active wallet address.'}},
+						status=status.HTTP_400_BAD_REQUEST,
+					)
+
+		nonce = secrets.token_urlsafe(32)
+		issued_at = timezone.now()
+		expires_at = issued_at + timedelta(minutes=10)
+		domain = settings.FRONTEND_BASE_URL.rstrip('/').split('//')[-1]
+		uri = settings.FRONTEND_BASE_URL.rstrip('/')
+		chain_id = settings.INTEGRITY_CHAIN_ID
+		message = (
+			'WillChain Wallet Identity\n'
+			f'Domain: {domain}\n'
+			f'URI: {uri}\n'
+			f'Address: {address}\n'
+			f'Chain ID: {chain_id}\n'
+			f'Purpose: {purpose}\n'
+			f'Nonce: {nonce}\n'
+			f'Issued At: {issued_at.isoformat()}\n'
+			f'Expires At: {expires_at.isoformat()}'
+		)
+		challenge = WalletChallenge.objects.create(
+			user=request.user,
+			address=address,
+			chain_id=chain_id,
+			domain=domain,
+			uri=uri,
+			purpose=purpose,
+			nonce_hash=WalletChallenge.hash_nonce(nonce),
+			message=message,
+			expires_at=expires_at,
+		)
+		log_audit_event(
+			AuditEvent.EventType.WALLET_CHALLENGE_CREATED,
+			request=request,
+			actor=request.user,
+			target_user=request.user,
+			details={'address': address, 'chain_id': chain_id, 'purpose': purpose},
+		)
+		return Response({
+			'data': {
+				'challenge_id': challenge.pk,
+				'address': address,
+				'chain_id': chain_id,
+				'purpose': purpose,
+				'message': message,
+				'expires_at': expires_at.isoformat(),
+			}
+		}, status=status.HTTP_201_CREATED)
+
+
+class WalletVerifyView(APIView):
+	permission_classes = (IsActiveAccount,)
+	wallet_onboarding_exempt = True
+
+	def log_challenge_failure(self, request, challenge_id, address, reason):
+		log_audit_event(
+			AuditEvent.EventType.SECURITY_ALERT,
+			request=request,
+			actor=request.user,
+			target_user=request.user,
+			details={
+				'event': 'wallet_challenge_verification_rejected',
+				'challenge_id': challenge_id,
+				'address': address,
+				'reason': reason,
+			},
+		)
+
+	@transaction.atomic
+	def post(self, request):
+		serializer = WalletVerifySerializer(data=request.data)
+		serializer.is_valid(raise_exception=True)
+		try:
+			address = normalize_evm_address(serializer.validated_data['address'])
+		except ValueError as exc:
+			return Response(
+				{'error': {'code': 'INVALID_WALLET_ADDRESS', 'message': str(exc)}},
+				status=status.HTTP_400_BAD_REQUEST,
+			)
+
+		challenge = WalletChallenge.objects.select_for_update().filter(
+			pk=serializer.validated_data['challenge_id'],
+			user=request.user,
+		).first()
+		if not challenge:
+			self.log_challenge_failure(
+				request,
+				serializer.validated_data['challenge_id'],
+				address,
+				'invalid_or_wrong_user',
+			)
+			return Response(
+				{'error': {'code': 'CHALLENGE_INVALID', 'message': 'The wallet challenge is invalid.'}},
+				status=status.HTTP_400_BAD_REQUEST,
+			)
+		if challenge.consumed_at:
+			self.log_challenge_failure(request, challenge.pk, address, 'already_used')
+			return Response(
+				{'error': {'code': 'CHALLENGE_ALREADY_USED', 'message': 'The wallet challenge has already been used.'}},
+				status=status.HTTP_409_CONFLICT,
+			)
+		if challenge.expires_at <= timezone.now():
+			self.log_challenge_failure(request, challenge.pk, address, 'expired')
+			return Response(
+				{'error': {'code': 'CHALLENGE_EXPIRED', 'message': 'The wallet challenge has expired.'}},
+				status=status.HTTP_400_BAD_REQUEST,
+			)
+		if challenge.address != address:
+			self.log_challenge_failure(request, challenge.pk, address, 'address_mismatch')
+			return Response(
+				{'error': {'code': 'CHALLENGE_ADDRESS_MISMATCH', 'message': 'The submitted address does not match the challenge.'}},
+				status=status.HTTP_400_BAD_REQUEST,
+			)
+
+		try:
+			wallet_type, normalized_address = verify_wallet_signature(
+				address,
+				challenge.chain_id,
+				challenge.message,
+				serializer.validated_data['signature'],
+			)
+		except ValueError as exc:
+			log_audit_event(
+				AuditEvent.EventType.SECURITY_ALERT,
+				request=request,
+				actor=request.user,
+				target_user=request.user,
+				details={'address': address, 'reason': str(exc)},
+			)
+			return Response(
+				{'error': {'code': 'INVALID_WALLET_SIGNATURE', 'message': str(exc)}},
+				status=status.HTTP_400_BAD_REQUEST,
+			)
+
+		now = timezone.now()
+		if challenge.purpose == WalletChallenge.Purpose.LINK:
+			if request.user.wallet_identities.filter(is_active=True).exists():
+				return Response(
+					{'error': {'code': 'WALLET_ALREADY_LINKED', 'message': 'This account already has an active wallet.'}},
+					status=status.HTTP_409_CONFLICT,
+				)
+			identity_chain_id = None if wallet_type == WalletIdentity.WalletType.EOA else challenge.chain_id
+			WalletIdentity.objects.create(
+				user=request.user,
+				address=normalized_address,
+				chain_id=identity_chain_id,
+				wallet_type=wallet_type,
+				verified_at=now,
+			)
+			event_type = AuditEvent.EventType.WALLET_LINKED
+			message = 'Wallet identity linked successfully.'
+		elif challenge.purpose == WalletChallenge.Purpose.REPLACE:
+			recovery = WalletRecoveryRequest.objects.select_for_update().filter(
+				user=request.user,
+				status=WalletRecoveryRequest.Status.APPROVED,
+				requested_address=normalized_address,
+			).order_by('-reviewed_at').first()
+			if not recovery or now < recovery.eligible_at:
+				return Response(
+					{'error': {'code': 'RECOVERY_NOT_READY', 'message': 'Approved recovery is not ready for wallet replacement.'}},
+					status=status.HTTP_409_CONFLICT,
+				)
+			old_wallet = request.user.wallet_identities.filter(is_active=True).first()
+			if old_wallet:
+				try:
+					from apps.workflow.blockchain import (
+						WorkflowConfigurationError,
+						WorkflowUnavailable,
+						revoke_signer,
+					)
+
+					revoke_signer(old_wallet.address)
+				except (WorkflowConfigurationError, WorkflowUnavailable) as exc:
+					return Response(
+						{'error': {'code': 'WALLET_REVOCATION_UNAVAILABLE', 'message': str(exc)}},
+						status=status.HTTP_503_SERVICE_UNAVAILABLE,
+					)
+			request.user.wallet_identities.filter(is_active=True).update(is_active=False, revoked_at=now)
+			WalletIdentity.objects.create(
+				user=request.user,
+				address=normalized_address,
+				chain_id=None if wallet_type == WalletIdentity.WalletType.EOA else challenge.chain_id,
+				wallet_type=wallet_type,
+				verified_at=now,
+			)
+			recovery.status = WalletRecoveryRequest.Status.COMPLETED
+			recovery.completed_at = now
+			recovery.save(update_fields=['status', 'completed_at'])
+			event_type = AuditEvent.EventType.WALLET_REPLACEMENT_STARTED
+			message = 'Wallet identity replaced successfully.'
+		else:
+			recovery = WalletRecoveryRequest.objects.select_for_update().filter(
+				user=request.user,
+				status=WalletRecoveryRequest.Status.APPROVED,
+			).first()
+			if not recovery or now < recovery.eligible_at:
+				return Response(
+					{'error': {'code': 'RECOVERY_NOT_READY', 'message': 'Approved recovery is not ready for wallet unlinking.'}},
+					status=status.HTTP_409_CONFLICT,
+				)
+			old_wallet = request.user.wallet_identities.filter(is_active=True).first()
+			if old_wallet:
+				try:
+					from apps.workflow.blockchain import (
+						WorkflowConfigurationError,
+						WorkflowUnavailable,
+						revoke_signer,
+					)
+
+					revoke_signer(old_wallet.address)
+				except (WorkflowConfigurationError, WorkflowUnavailable) as exc:
+					return Response(
+						{'error': {'code': 'WALLET_REVOCATION_UNAVAILABLE', 'message': str(exc)}},
+						status=status.HTTP_503_SERVICE_UNAVAILABLE,
+					)
+			request.user.wallet_identities.filter(is_active=True).update(is_active=False, revoked_at=now)
+			recovery.status = WalletRecoveryRequest.Status.COMPLETED
+			recovery.completed_at = now
+			recovery.save(update_fields=['status', 'completed_at'])
+			event_type = AuditEvent.EventType.WALLET_UNLINKED
+			message = 'Wallet identity unlinked successfully.'
+
+		challenge.consumed_at = now
+		challenge.save(update_fields=['consumed_at'])
+		log_audit_event(
+			event_type,
+			request=request,
+			actor=request.user,
+			target_user=request.user,
+			details={'address': normalized_address, 'wallet_type': wallet_type, 'chain_id': challenge.chain_id},
+		)
+		return Response({'data': UserSerializer(request.user).data, 'message': message})
+
+
+class WalletRecoveryRequestView(APIView):
+	permission_classes = (IsActiveAccount,)
+	wallet_onboarding_exempt = True
+
+	@transaction.atomic
+	def post(self, request):
+		if request.user.role == User.Role.ADMINISTRATOR:
+			return Response(
+				{'error': {'code': 'WALLET_NOT_REQUIRED', 'message': 'Administrators are exempt from wallet recovery.'}},
+				status=status.HTTP_400_BAD_REQUEST,
+			)
+		serializer = WalletRecoveryRequestSerializer(data=request.data)
+		serializer.is_valid(raise_exception=True)
+		try:
+			address = normalize_evm_address(serializer.validated_data['requested_address'])
+		except ValueError as exc:
+			return Response(
+				{'error': {'code': 'INVALID_WALLET_ADDRESS', 'message': str(exc)}},
+				status=status.HTTP_400_BAD_REQUEST,
+			)
+		user = User.objects.select_for_update().get(pk=request.user.pk)
+		if user.wallet_recovery_requests.filter(
+			status__in=(WalletRecoveryRequest.Status.PENDING, WalletRecoveryRequest.Status.APPROVED),
+		).exists():
+			return Response(
+				{'error': {'code': 'RECOVERY_REQUEST_EXISTS', 'message': 'A recovery request is already pending or approved.'}},
+				status=status.HTTP_409_CONFLICT,
+			)
+		try:
+			with transaction.atomic():
+				recovery = WalletRecoveryRequest.objects.create(
+					user=user,
+					requested_address=address,
+					reason=serializer.validated_data.get('reason', ''),
+					eligible_at=timezone.now(),
+				)
+				recovery.eligible_at = recovery.requested_at + timedelta(hours=72)
+				recovery.save(update_fields=['eligible_at'])
+		except IntegrityError:
+			return Response(
+				{'error': {'code': 'RECOVERY_REQUEST_EXISTS', 'message': 'A recovery request is already pending or approved.'}},
+				status=status.HTTP_409_CONFLICT,
+			)
+		log_audit_event(
+			AuditEvent.EventType.WALLET_RECOVERY_REQUESTED,
+			request=request,
+			actor=request.user,
+			target_user=request.user,
+			details={'requested_address': address, 'eligible_at': recovery.eligible_at.isoformat()},
+		)
+		return Response({
+			'data': {
+				'id': recovery.pk,
+				'status': recovery.status,
+				'requested_address': recovery.requested_address,
+				'requested_at': recovery.requested_at.isoformat(),
+				'eligible_at': recovery.eligible_at.isoformat(),
+			},
+			'message': 'Wallet recovery request submitted. The 72-hour hold is now active.',
+		}, status=status.HTTP_201_CREATED)
+
+
+class WalletRecoveryReviewView(APIView):
+	permission_classes = (IsActiveAccount, IsAdministrator)
+
+	@transaction.atomic
+	def post(self, request, pk):
+		serializer = WalletRecoveryReviewSerializer(data=request.data)
+		serializer.is_valid(raise_exception=True)
+		recovery = WalletRecoveryRequest.objects.select_for_update().filter(pk=pk).first()
+		if not recovery:
+			return Response(
+				{'error': {'code': 'RECOVERY_REQUEST_NOT_FOUND', 'message': 'Recovery request not found.'}},
+				status=status.HTTP_404_NOT_FOUND,
+			)
+		if recovery.status != WalletRecoveryRequest.Status.PENDING:
+			return Response(
+				{'error': {'code': 'RECOVERY_ALREADY_REVIEWED', 'message': 'Recovery has already been reviewed.'}},
+				status=status.HTTP_409_CONFLICT,
+			)
+		if recovery.user_id == request.user.pk:
+			return Response(
+				{'error': {'code': 'SELF_REVIEW_FORBIDDEN', 'message': 'Administrators cannot review their own recovery request.'}},
+				status=status.HTTP_403_FORBIDDEN,
+			)
+		action = serializer.validated_data['action']
+		now = timezone.now()
+		if action == WalletRecoveryRequest.Status.APPROVED and now < recovery.eligible_at:
+			return Response(
+				{'error': {'code': 'RECOVERY_HOLD_ACTIVE', 'message': 'The 72-hour recovery hold must complete before approval.'}},
+				status=status.HTTP_409_CONFLICT,
+			)
+		recovery.status = action
+		recovery.reviewed_by = request.user
+		recovery.reviewed_at = now
+		recovery.review_notes = serializer.validated_data.get('review_notes', '')
+		recovery.save(update_fields=['status', 'reviewed_by', 'reviewed_at', 'review_notes'])
+		log_audit_event(
+			AuditEvent.EventType.WALLET_RECOVERY_REVIEWED,
+			request=request,
+			actor=request.user,
+			target_user=recovery.user,
+			details={'recovery_id': recovery.pk, 'action': action},
+		)
+		return Response({
+			'data': {
+				'id': recovery.pk,
+				'status': recovery.status,
+				'reviewed_at': recovery.reviewed_at.isoformat(),
+				'eligible_at': recovery.eligible_at.isoformat(),
+			},
+			'message': 'Wallet recovery decision recorded.',
+		})
+
+
+class AcceptInvitationView(APIView):
+	permission_classes = (permissions.AllowAny,)
+	throttle_scope = 'invitation_public'
+
+	def get(self, request, role_slug=None, token=None):
+		token = token or request.query_params.get('token', '')
 		if not isinstance(token, str) or not token:
-			return Response({'error': {'message': 'Invitation token is required.'}}, status=status.HTTP_400_BAD_REQUEST)
+			return Response({'error': {'code': 'INVALID_INVITATION', 'message': 'This invitation link is invalid or unavailable.'}}, status=status.HTTP_400_BAD_REQUEST)
 		invitation = Invitation.objects.select_related('inviter').filter(
 			token_hash=Invitation.hash_token(token),
 		).first()
-		if not invitation:
-			return Response({'error': {'message': 'Invitation not found.'}}, status=status.HTTP_404_NOT_FOUND)
+		expected_role = PUBLIC_INVITATION_ROLES.get(role_slug) if role_slug else None
+		if not invitation or (role_slug and not expected_role) or (expected_role and invitation.role != expected_role):
+			return Response({'error': {'code': 'INVALID_INVITATION', 'message': 'This invitation link is invalid or unavailable.'}}, status=status.HTTP_400_BAD_REQUEST)
 
 		if not invitation.is_valid():
-			return Response({'error': {'message': 'Invitation has expired or has already been used.'}}, status=status.HTTP_400_BAD_REQUEST)
+			if invitation.status == Invitation.Status.PENDING and invitation.expires_at <= timezone.now():
+				invitation.status = Invitation.Status.EXPIRED
+				invitation.save(update_fields=['status', 'updated_at'])
+			return Response({'error': {'code': 'INVITATION_UNAVAILABLE', 'message': 'This invitation has expired, been revoked, or already been used.'}}, status=status.HTTP_400_BAD_REQUEST)
 
-		local, _, domain = invitation.email.partition('@')
 		return Response({'data': {
-			'email': f'{local[:1]}***@{domain}' if domain else '***',
+			'email': invitation.email,
 			'first_name': invitation.first_name,
 			'last_name': invitation.last_name,
 			'role': invitation.role,
 			'role_display': invitation.get_role_display(),
 			'inviter_name': f'{invitation.inviter.first_name} {invitation.inviter.last_name}'.strip() or 'WillChain member',
 			'will_title': invitation.will.title if invitation.will_id else None,
+			'account_exists': User.objects.filter(email__iexact=invitation.email).exists(),
 		}})
 
 	@transaction.atomic
-	def post(self, request):
-		token = request.data.get('token')
+	def post(self, request, role_slug=None, token=None):
+		token = token or request.data.get('token')
 		if not isinstance(token, str) or not token:
 			return Response({'error': {'code': 'INVALID_INVITATION', 'message': 'Invitation is invalid or expired.'}}, status=status.HTTP_400_BAD_REQUEST)
 		invitation = Invitation.objects.select_for_update().filter(token_hash=Invitation.hash_token(token)).first()
-		if not invitation or not invitation.is_valid():
+		expected_role = PUBLIC_INVITATION_ROLES.get(role_slug) if role_slug else None
+		if not invitation or not invitation.is_valid() or (role_slug and not expected_role) or (expected_role and invitation.role != expected_role):
 			return Response({'error': {'code': 'INVALID_INVITATION', 'message': 'Invitation is invalid or expired.'}}, status=status.HTTP_400_BAD_REQUEST)
 		if invitation.role == Invitation.RoleChoices.BENEFICIARY:
 			return Response({'error': {'code': 'DEDICATED_BENEFICIARY_FLOW', 'message': 'Use the beneficiary invitation workflow for this invitation.'}}, status=status.HTTP_400_BAD_REQUEST)
+		if request.data.get('action') == 'RESEND_VERIFICATION':
+			user = User.objects.filter(email__iexact=invitation.email).first()
+			if not user:
+				return Response(
+					{'error': {
+						'code': 'ACCOUNT_NOT_REGISTERED',
+						'message': 'No account exists for this invitation yet. Create an account with the full invited email; no verification email was sent.',
+					}},
+					status=status.HTTP_409_CONFLICT,
+				)
+			if user.account_status == User.AccountStatus.PENDING_VERIFICATION and not user.email_verified:
+				send_email_verification(user, invitation_token=token, invitation_role=role_slug or ('lawyer' if invitation.role == Invitation.RoleChoices.LAWYER_VERIFIER else 'witness'))
+				return Response({
+					'data': None,
+					'verification_sent': True,
+					'message': 'A verification email has been sent to the invited address.',
+				})
+			if user.account_status == User.AccountStatus.ACTIVE and user.email_verified:
+				return Response({
+					'data': None,
+					'verification_sent': False,
+					'message': 'This invited account is already verified. No verification email was sent. Sign in with the invited email to accept the invitation.',
+				})
+			return Response(
+				{'error': {
+					'code': 'ACCOUNT_NOT_VERIFIABLE',
+					'message': 'This account cannot be verified through the invitation link. Contact support.',
+				}},
+				status=status.HTTP_400_BAD_REQUEST,
+			)
 
 		if request.user and request.user.is_authenticated:
 			if request.user.email.lower() != invitation.email.lower():
 				raise PermissionDenied('This invitation belongs to a different account.')
 			if request.user.account_status != User.AccountStatus.ACTIVE or not request.user.email_verified:
 				raise PermissionDenied('Verify and activate your account before accepting this invitation.')
+			if (
+				request.user.role != User.Role.ADMINISTRATOR
+				and not request.user.wallet_identities.filter(is_active=True).exists()
+			):
+				raise PermissionDenied('Complete wallet identity enrollment before accepting this invitation.')
 			user = request.user
 			invitation.accepted_user = user
 			invitation.status = Invitation.Status.ACCEPTED
@@ -644,7 +1157,8 @@ class AcceptInvitationView(APIView):
 		email = request.data.get('email')
 		if not isinstance(email, str) or email.strip().lower() != invitation.email.lower():
 			return Response({'error': {'code': 'INVALID_INVITATION', 'message': 'Invitation or registration details are invalid.'}}, status=status.HTTP_400_BAD_REQUEST)
-		if User.objects.filter(email__iexact=invitation.email).exists():
+		existing_user = User.objects.filter(email__iexact=invitation.email).first()
+		if existing_user:
 			return Response({'error': {'code': 'ACCOUNT_EXISTS', 'message': 'Sign in with the invited email to accept this invitation.'}}, status=status.HTTP_409_CONFLICT)
 		registration_data = {
 			'email': invitation.email,
@@ -662,7 +1176,7 @@ class AcceptInvitationView(APIView):
 			target_user=user,
 			details={'role': user.role, 'registration_source': 'collaborator_invitation'},
 		)
-		send_email_verification(user)
+		send_email_verification(user, invitation_token=token, invitation_role=role_slug or ('lawyer' if invitation.role == Invitation.RoleChoices.LAWYER_VERIFIER else 'witness'))
 		return Response({
 			'data': UserSerializer(user).data,
 			'message': 'Account created. Verify your email, sign in, and reopen this link to accept the invitation.',

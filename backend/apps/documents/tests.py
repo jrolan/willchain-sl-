@@ -15,7 +15,7 @@ from pypdf import PdfWriter
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from apps.accounts.models import User
+from apps.accounts.models import Invitation, User
 from apps.audit.models import AuditEvent
 from apps.beneficiaries.models import BeneficiaryInvitation, WillBeneficiary
 from apps.wills.models import Will
@@ -139,6 +139,40 @@ class WillDocumentApiTests(APITestCase):
                 self.assertEqual(detail.status_code, status.HTTP_404_NOT_FOUND)
                 self.assertEqual(download.status_code, status.HTTP_404_NOT_FOUND)
         self.assertTrue(AuditEvent.objects.filter(event_type=AuditEvent.EventType.SECURITY_ALERT).exists())
+
+    def test_accepted_assigned_lawyer_can_read_but_not_change_will_documents(self):
+        document = self.create_document()
+        lawyer = self.create_user('assigned-document-lawyer@example.com', role=User.Role.LAWYER_VERIFIER)
+        Invitation.objects.create(
+            inviter=self.owner,
+            accepted_user=lawyer,
+            will=self.will,
+            email=lawyer.email,
+            role=Invitation.RoleChoices.LAWYER_VERIFIER,
+            status=Invitation.Status.ACCEPTED,
+        )
+        self.client.force_authenticate(lawyer)
+
+        list_response = self.client.get(reverse('wills:will-documents', args=[self.will.pk]))
+        detail_response = self.client.get(reverse('wills:will-document-detail', args=[self.will.pk, document.pk]))
+        download_response = self.client.get(reverse('wills:will-document-download', args=[self.will.pk, document.pk]))
+        upload_response = self.client.post(
+            reverse('wills:will-documents', args=[self.will.pk]),
+            {'file': upload_file(), 'document_type': 'IDENTITY'},
+            format='multipart',
+        )
+        update_response = self.client.patch(
+            reverse('wills:will-document-detail', args=[self.will.pk, document.pk]),
+            {'description': 'changed by lawyer'},
+            format='json',
+        )
+
+        self.assertEqual(list_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(detail_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(download_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(upload_response.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(update_response.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(b''.join(download_response.streaming_content), PDF_CONTENT)
 
     def test_other_owner_cannot_list_mutate_replace_delete_or_check_integrity(self):
         document = self.create_document()

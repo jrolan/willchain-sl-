@@ -1,4 +1,5 @@
 import logging
+import re
 
 from django.conf import settings
 from django.contrib.auth.tokens import default_token_generator
@@ -14,10 +15,81 @@ except ImportError:  # pragma: no cover - optional dependency fallback
     google_requests = None
 
 from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
+from eth_account import Account
+from eth_account.messages import defunct_hash_message, encode_defunct
+from web3 import Web3
 
 from apps.audit.models import AuditEvent
 
 logger = logging.getLogger(__name__)
+
+ERC1271_MAGIC_VALUE = '0x1626ba7e'
+
+
+def normalize_evm_address(address):
+    if not isinstance(address, str):
+        raise ValueError('Wallet address is required.')
+    value = address.strip()
+    if not re.fullmatch(r'0x[a-fA-F0-9]{40}', value):
+        raise ValueError('Wallet address must be a 20-byte hexadecimal address.')
+    return value.lower()
+
+
+def verify_wallet_signature(address, chain_id, message, signature):
+    normalized_address = normalize_evm_address(address)
+    if not isinstance(signature, str) or not re.fullmatch(r'(0x)?[a-fA-F0-9]+', signature.strip()):
+        raise ValueError('Wallet signature is required.')
+
+    signature = signature.strip()
+    try:
+        rpc_url = settings.INTEGRITY_RPC_URL
+        timeout = settings.INTEGRITY_RPC_TIMEOUT
+        web3 = Web3(Web3.HTTPProvider(rpc_url, request_kwargs={'timeout': timeout}))
+        if web3.eth.chain_id != chain_id:
+            raise ValueError('Wallet chain does not match the configured chain.')
+        code = web3.eth.get_code(Web3.to_checksum_address(normalized_address))
+    except Exception as exc:
+        logger.warning('Wallet verification RPC failed: %s', type(exc).__name__)
+        raise ValueError('Wallet chain verification is unavailable.') from exc
+
+    if not code:
+        try:
+            recovered = Account.recover_message(
+                encode_defunct(text=message),
+                signature=signature,
+            )
+        except Exception as exc:
+            raise ValueError('Invalid wallet signature.') from exc
+        if recovered.lower() != normalized_address:
+            raise ValueError('Wallet signature was not signed by the submitted address.')
+        return 'EOA', normalized_address
+
+    try:
+        erc1271_abi = [{
+            'inputs': [
+                {'name': 'hash', 'type': 'bytes32'},
+                {'name': 'signature', 'type': 'bytes'},
+            ],
+            'name': 'isValidSignature',
+            'outputs': [{'name': 'magicValue', 'type': 'bytes4'}],
+            'stateMutability': 'view',
+            'type': 'function',
+        }]
+        contract = web3.eth.contract(
+            address=Web3.to_checksum_address(normalized_address),
+            abi=erc1271_abi,
+        )
+        message_hash = defunct_hash_message(text=message)
+        signature_bytes = Web3.to_bytes(hexstr=signature if signature.startswith('0x') else f'0x{signature}')
+        result = contract.functions.isValidSignature(message_hash, signature_bytes).call()
+        if result.hex() != ERC1271_MAGIC_VALUE[2:]:
+            raise ValueError('Invalid ERC-1271 wallet signature.')
+    except ValueError:
+        raise
+    except Exception as exc:
+        logger.warning('ERC-1271 verification failed: %s', type(exc).__name__)
+        raise ValueError('ERC-1271 wallet signature could not be verified.') from exc
+    return 'ERC1271', normalized_address
 
 
 def log_audit_event(event_type, request=None, actor=None, target_user=None, details=None):
@@ -52,10 +124,12 @@ def change_password(user, password):
     revoke_all_refresh_tokens(user)
 
 
-def send_email_verification(user):
+def send_email_verification(user, invitation_token=None, invitation_role=None):
     uid = urlsafe_base64_encode(force_bytes(user.pk))
     token = default_token_generator.make_token(user)
     verification_url = f'{settings.FRONTEND_BASE_URL}/verify-account?uid={uid}&token={token}'
+    if invitation_token and invitation_role:
+        verification_url += f'&invite_token={invitation_token}&invite_role={invitation_role}'
     send_mail(
         'Verify your WillChain account',
         f'Complete account verification here: {verification_url}',
@@ -79,7 +153,8 @@ def send_password_reset(user):
 
 
 def send_invitation_email(invitation, raw_token):
-    accept_url = f'{settings.FRONTEND_BASE_URL}/accept-invitation?token={raw_token}'
+    route_role = 'lawyer' if invitation.role == 'LAWYER_VERIFIER' else 'witness'
+    accept_url = f'{settings.FRONTEND_BASE_URL}/invite/{route_role}/{raw_token}'
     role_display = invitation.get_role_display()
     send_mail(
         f'You have been invited as a {role_display} on WillChain SL',

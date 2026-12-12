@@ -1,5 +1,5 @@
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Prefetch
 from django.http import Http404
 from django.shortcuts import get_object_or_404
 from rest_framework import generics, status
@@ -7,15 +7,95 @@ from rest_framework.exceptions import NotFound, PermissionDenied, ValidationErro
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from apps.accounts.models import Invitation
-from apps.accounts.permissions import CanManageOwnWills, IsActiveAccount, IsOwner
+from apps.accounts.models import Invitation, User
+from apps.accounts.permissions import CanManageOwnWills, IsActiveAccount, IsAdministrator, IsOwner
 from apps.audit.models import AuditEvent
 from apps.accounts.services import log_audit_event
-from apps.verification.models import VerificationCase
-from apps.verification.permissions import IsAssignedLawyerOnAuthorizedCase
 from apps.integrity.services import create_will_integrity_record
+from apps.workflow.blockchain import WorkflowConfigurationError, WorkflowUnavailable
+from apps.workflow.services import prepare_will_registration
+from apps.verification.models import VerificationCase
 from .models import Will, WitnessAttestation
 from .serializers import LawyerWillReadOnlySerializer, WillSerializer, WitnessAttestationInputSerializer, WitnessAssignmentSerializer
+
+
+class AdminWillDirectoryAPIView(generics.GenericAPIView):
+    permission_classes = (IsAuthenticated, IsActiveAccount, IsAdministrator)
+
+    def get(self, request, *args, **kwargs):
+        invitations = Invitation.objects.filter(
+            role__in=(Invitation.RoleChoices.LAWYER_VERIFIER, Invitation.RoleChoices.WITNESS),
+            status__in=(Invitation.Status.PENDING, Invitation.Status.ACCEPTED),
+        ).select_related('accepted_user').prefetch_related('witness_attestation').order_by('created_at')
+        cases = VerificationCase.objects.filter(
+            assigned_lawyer__isnull=False,
+        ).select_related('assigned_lawyer').order_by('-created_at')
+        wills = Will.objects.select_related('owner').prefetch_related(
+            Prefetch('collaborator_invitations', queryset=invitations, to_attr='admin_assignments'),
+            Prefetch('verification_cases', queryset=cases, to_attr='admin_verification_cases'),
+        ).order_by('-created_at')
+
+        def display_name(user=None, invitation=None):
+            name = ' '.join(
+                part for part in (
+                    getattr(user, 'first_name', ''),
+                    getattr(user, 'last_name', ''),
+                ) if part
+            ).strip()
+            if not name and invitation:
+                name = ' '.join(part for part in (invitation.first_name, invitation.last_name) if part).strip()
+            return name or 'Name unavailable'
+
+        results = []
+        for will in wills:
+            lawyers = {}
+            witnesses = []
+            for invitation in will.admin_assignments:
+                if invitation.role == Invitation.RoleChoices.LAWYER_VERIFIER:
+                    key = (
+                        ('user', invitation.accepted_user_id)
+                        if invitation.accepted_user_id
+                        else ('invitation', invitation.pk)
+                    )
+                    lawyers.setdefault(key, {
+                        'name': display_name(invitation.accepted_user, invitation),
+                        'status': invitation.status,
+                    })
+                    continue
+
+                try:
+                    attestation_status = invitation.witness_attestation.status
+                except WitnessAttestation.DoesNotExist:
+                    attestation_status = (
+                        'PENDING'
+                        if invitation.status == Invitation.Status.ACCEPTED
+                        and will.status == Will.Status.FINALIZED
+                        else None
+                    )
+                witnesses.append({
+                    'name': display_name(invitation.accepted_user, invitation),
+                    'status': invitation.status,
+                    'attestation_status': attestation_status,
+                })
+
+            for case in will.admin_verification_cases:
+                lawyer = case.assigned_lawyer
+                lawyers.setdefault(
+                    ('user', lawyer.pk),
+                    {'name': display_name(lawyer), 'status': 'ASSIGNED'},
+                )
+
+            results.append({
+                'will_id': will.pk,
+                'status': will.status,
+                'owner_name': display_name(will.owner),
+                'assigned_lawyers': sorted(lawyers.values(), key=lambda item: item['name'].casefold()),
+                'assigned_witnesses': sorted(witnesses, key=lambda item: item['name'].casefold()),
+                'created_at': will.created_at,
+                'finalized_at': will.finalized_at,
+            })
+
+        return Response({'data': {'count': len(results), 'wills': results}})
 
 
 class WillListCreateAPIView(generics.ListCreateAPIView):
@@ -131,30 +211,25 @@ class WillDetailAPIView(generics.RetrieveUpdateDestroyAPIView):
 
 class LawyerWillViewAPIView(generics.RetrieveAPIView):
     serializer_class = LawyerWillReadOnlySerializer
-    permission_classes = (IsAuthenticated, IsActiveAccount, IsAssignedLawyerOnAuthorizedCase)
+    permission_classes = (IsAuthenticated, IsActiveAccount)
 
     def get_queryset(self):
-        eligible_case = VerificationCase.objects.filter(
-            will_id=OuterRef('pk'),
-            assigned_lawyer=self.request.user,
-            status__in=[
-                VerificationCase.Status.OPEN,
-                VerificationCase.Status.INFORMATION_REQUIRED,
-                VerificationCase.Status.UNDER_REVIEW,
-                VerificationCase.Status.APPROVED,
-            ],
-        ).filter(
-            Q(case_type=VerificationCase.CaseType.POST_DEATH_VERIFY)
-            | Q(
-                case_type=VerificationCase.CaseType.PRE_DEATH_REVIEW,
-                disclosure_authorization__is_active=True,
-            )
-        )
-        return Will.objects.filter(pk=self.kwargs['pk']).filter(Exists(eligible_case)).select_related('owner')
+        return Will.objects.filter(
+            pk=self.kwargs['pk'],
+            collaborator_invitations__accepted_user=self.request.user,
+            collaborator_invitations__status=Invitation.Status.ACCEPTED,
+            collaborator_invitations__role=Invitation.RoleChoices.LAWYER_VERIFIER,
+        ).select_related('owner').distinct()
 
     def get_object(self):
         obj = self.get_queryset().first()
         if not obj:
+            log_audit_event(
+                AuditEvent.EventType.WILL_ACCESS_DENIED,
+                request=self.request,
+                actor=self.request.user,
+                details={'will_id': self.kwargs['pk'], 'operation': 'LAWYER_ASSIGNED_REVIEW'},
+            )
             raise Http404('No authorized will view is available for this lawyer.')
         self.check_object_permissions(self.request, obj)
         return obj
@@ -169,6 +244,30 @@ class LawyerWillViewAPIView(generics.RetrieveAPIView):
         )
         serializer = self.get_serializer(instance)
         return Response({'data': serializer.data})
+
+
+class LawyerAssignedWillListAPIView(generics.ListAPIView):
+    serializer_class = LawyerWillReadOnlySerializer
+    permission_classes = (IsAuthenticated, IsActiveAccount)
+
+    def get_queryset(self):
+        return Will.objects.filter(
+            collaborator_invitations__accepted_user=self.request.user,
+            collaborator_invitations__status=Invitation.Status.ACCEPTED,
+            collaborator_invitations__role=Invitation.RoleChoices.LAWYER_VERIFIER,
+        ).select_related('owner').distinct().order_by('-updated_at')
+
+    def list(self, request, *args, **kwargs):
+        response = super().list(request, *args, **kwargs)
+        for will in self.get_queryset():
+            log_audit_event(
+                AuditEvent.EventType.WILL_ACCESSED,
+                request=request,
+                actor=request.user,
+                details={'will_id': will.pk, 'status': will.status, 'access_scope': 'LAWYER_ASSIGNED_REVIEW'},
+            )
+        response.data = {'data': response.data}
+        return response
 
 
 class MyWitnessAssignmentsAPIView(generics.GenericAPIView):
@@ -292,10 +391,33 @@ class FinalizeWillAPIView(generics.GenericAPIView):
             )
         will.finalize()
         create_will_integrity_record(will)
+        registration_data = {'status': 'UNAVAILABLE', 'typed_data': None}
+        registration_error = ''
+        try:
+            registration, typed_approval = prepare_will_registration(will)
+            registration_data = {
+                'status': registration.status,
+                'typed_data': typed_approval,
+                'transaction_hash': registration.transaction_hash,
+                'confirmations': registration.confirmations,
+            }
+        except (WorkflowConfigurationError, WorkflowUnavailable, ValidationError) as error:
+            registration_error = str(error)
         log_audit_event(
             AuditEvent.EventType.WILL_FINALIZED,
             request=request,
             actor=request.user,
             details={'will_id': will.pk, 'version': will.version, 'finalized_at': will.finalized_at.isoformat()},
         )
-        return Response({'data': WillSerializer(will).data, 'message': 'Will finalized successfully.'})
+        return Response({
+            'data': {
+                **WillSerializer(will).data,
+                'workflow_registration': registration_data,
+            },
+            'message': (
+                'Will finalized in WillChain; blockchain registration requires the owner wallet signature.'
+                if not registration_error
+                else 'Will finalized in WillChain, but blockchain registration is unavailable.'
+            ),
+            **({'workflow_error': registration_error} if registration_error else {}),
+        }, status=status.HTTP_202_ACCEPTED)

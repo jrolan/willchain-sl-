@@ -1,7 +1,7 @@
 from datetime import timedelta
 
 from django.db import IntegrityError, transaction
-from django.db.models import F
+from django.db.models import F, Q
 from django.shortcuts import get_object_or_404
 from django.http import Http404
 from django.utils import timezone
@@ -41,14 +41,24 @@ def get_valid_beneficiary_release(raw_token, lock=False):
     queryset = BeneficiaryRelease.objects
     if lock:
         queryset = queryset.select_for_update()
-    return queryset.select_related('allocation__beneficiary', 'case').filter(
+    return queryset.select_related('allocation__beneficiary', 'beneficiary__will', 'beneficiary__beneficiary_user', 'case').filter(
         access_token_hash=BeneficiaryRelease.hash_access_token(raw_token),
         status__in=[BeneficiaryRelease.Status.AUTHORIZED, BeneficiaryRelease.Status.ACKNOWLEDGED],
         token_expires_at__gt=timezone.now(),
         case__case_type=VerificationCase.CaseType.POST_DEATH_VERIFY,
         case__status=VerificationCase.Status.APPROVED,
-        allocation__review_status=BeneficiaryAllocation.ReviewStatus.VERIFIED,
-        allocation__reviewed_case=F('case'),
+    ).filter(
+        Q(
+            allocation__isnull=False,
+            allocation__review_status=BeneficiaryAllocation.ReviewStatus.VERIFIED,
+            allocation__reviewed_case=F('case'),
+        )
+        | Q(
+            beneficiary__isnull=False,
+            beneficiary__will_entry_review_status=WillBeneficiary.WillEntryReviewStatus.VERIFIED,
+            beneficiary__will_entry_reviewed_case=F('case'),
+            beneficiary__will_entry_reviewed_by_id=F('case__assigned_lawyer_id'),
+        )
     ).first()
 
 
@@ -58,14 +68,26 @@ def mask_email(email):
 
 
 def relationship_has_authorized_release(relationship):
-    return relationship.allocations.filter(
-        review_status=BeneficiaryAllocation.ReviewStatus.VERIFIED,
-        release_authorization__status__in=[
+    return BeneficiaryRelease.objects.filter(
+        Q(beneficiary=relationship) | Q(allocation__beneficiary=relationship),
+        status__in=[
             BeneficiaryRelease.Status.AUTHORIZED,
             BeneficiaryRelease.Status.ACKNOWLEDGED,
         ],
-        release_authorization__case__case_type=VerificationCase.CaseType.POST_DEATH_VERIFY,
-        release_authorization__case__status=VerificationCase.Status.APPROVED,
+        case__case_type=VerificationCase.CaseType.POST_DEATH_VERIFY,
+        case__status=VerificationCase.Status.APPROVED,
+    ).filter(
+        Q(
+            beneficiary=relationship,
+            beneficiary__will_entry_review_status=WillBeneficiary.WillEntryReviewStatus.VERIFIED,
+            beneficiary__will_entry_reviewed_case=F('case'),
+            beneficiary__will_entry_reviewed_by_id=F('case__assigned_lawyer_id'),
+        )
+        | Q(
+            allocation__beneficiary=relationship,
+            allocation__review_status=BeneficiaryAllocation.ReviewStatus.VERIFIED,
+            allocation__reviewed_case=F('case'),
+        )
     ).exists()
 
 
@@ -203,37 +225,16 @@ class WillBeneficiaryAllocationListCreateAPIView(generics.ListCreateAPIView):
 
     @transaction.atomic
     def create(self, request, *args, **kwargs):
-        will = get_object_or_404(
-            Will.objects.select_for_update(),
-            pk=self.kwargs['will_id'],
-            owner=request.user,
-        )
-        if will.status != Will.Status.DRAFT:
-            return Response(
-                {'error': {'code': 'WILL_NOT_DRAFT', 'message': 'Allocations can only be changed while the will is a draft.'}},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        beneficiary = get_object_or_404(
-            WillBeneficiary.objects.select_for_update(),
-            pk=self.kwargs['beneficiary_id'],
-            will=will,
-            relationship_type__in=[
-                WillBeneficiary.RelationshipType.PRIMARY,
-                WillBeneficiary.RelationshipType.CONTINGENT,
-                WillBeneficiary.RelationshipType.RESIDUAL,
-            ],
-            status__in=[WillBeneficiary.Status.PENDING, WillBeneficiary.Status.ACTIVE],
-        )
-        serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        allocation = serializer.save(beneficiary=beneficiary)
         record_beneficiary_audit(
             AuditEvent.EventType.SECURITY_ALERT,
             request=request,
             actor=request.user,
-            details={'event': 'beneficiary_allocation_created', 'will_id': will.pk, 'relationship_id': beneficiary.pk, 'allocation_id': allocation.pk},
+            details={'event': 'legacy_beneficiary_allocation_write_rejected', 'operation': 'create'},
         )
-        return Response({'data': serializer.data}, status=status.HTTP_201_CREATED)
+        return Response(
+            {'error': {'code': 'ALLOCATION_WORKFLOW_RETIRED', 'message': 'Record gifts in the will itself. Separate allocation records are no longer supported.'}},
+            status=status.HTTP_410_GONE,
+        )
 
     def list(self, request, *args, **kwargs):
         response = super().list(request, *args, **kwargs)
@@ -267,42 +268,29 @@ class WillBeneficiaryAllocationDetailAPIView(RetrieveUpdateDestroyAPIView):
 
     @transaction.atomic
     def update(self, request, *args, **kwargs):
-        allocation = self.get_object()
-        draft_error = self.ensure_draft(allocation)
-        if draft_error:
-            return draft_error
-        if any(field in request.data for field in ('review_status', 'reviewed_by', 'reviewed_at', 'beneficiary')):
-            return Response(
-                {'error': {'code': 'ALLOCATION_REVIEW_FIELDS_FORBIDDEN', 'message': 'Allocation review fields are controlled by the verification workflow.'}},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        response = super().update(request, *args, **kwargs)
         record_beneficiary_audit(
             AuditEvent.EventType.SECURITY_ALERT,
             request=request,
             actor=request.user,
-            details={'event': 'beneficiary_allocation_updated', 'will_id': allocation.beneficiary.will_id, 'relationship_id': allocation.beneficiary_id, 'allocation_id': allocation.pk},
+            details={'event': 'legacy_beneficiary_allocation_write_rejected', 'operation': 'update'},
         )
-        response.data = {'data': response.data}
-        return response
+        return Response(
+            {'error': {'code': 'ALLOCATION_WORKFLOW_RETIRED', 'message': 'Record gifts in the will itself. Separate allocation records are no longer supported.'}},
+            status=status.HTTP_410_GONE,
+        )
 
     @transaction.atomic
     def delete(self, request, *args, **kwargs):
-        allocation = self.get_object()
-        draft_error = self.ensure_draft(allocation)
-        if draft_error:
-            return draft_error
-        allocation_id = allocation.pk
-        relationship_id = allocation.beneficiary_id
-        will_id = allocation.beneficiary.will_id
-        allocation.delete()
         record_beneficiary_audit(
             AuditEvent.EventType.SECURITY_ALERT,
             request=request,
             actor=request.user,
-            details={'event': 'beneficiary_allocation_deleted', 'will_id': will_id, 'relationship_id': relationship_id, 'allocation_id': allocation_id},
+            details={'event': 'legacy_beneficiary_allocation_write_rejected', 'operation': 'delete'},
         )
-        return Response(status=status.HTTP_204_NO_CONTENT)
+        return Response(
+            {'error': {'code': 'ALLOCATION_WORKFLOW_RETIRED', 'message': 'Legacy allocation data is retained and cannot be changed through this endpoint.'}},
+            status=status.HTTP_410_GONE,
+        )
 
 
 class BeneficiaryInvitationResendAPIView(generics.GenericAPIView):
@@ -566,7 +554,7 @@ class BeneficiaryReleaseValidateTokenAPIView(generics.GenericAPIView):
                 {'error': {'code': 'INVALID_RELEASE_TOKEN', 'message': 'The release link is invalid or expired.'}},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        return Response({'data': {'valid': True, 'beneficiary_email': mask_email(release.allocation.beneficiary.normalized_email)}})
+        return Response({'data': {'valid': True, 'beneficiary_email': mask_email(release.beneficiary_relationship.normalized_email)}})
 
 
 class BeneficiaryReleaseVerifyIdentityAPIView(generics.GenericAPIView):
@@ -585,7 +573,7 @@ class BeneficiaryReleaseVerifyIdentityAPIView(generics.GenericAPIView):
             not release
             or user.account_status != User.AccountStatus.ACTIVE
             or not user.email_verified
-            or release.allocation.beneficiary.normalized_email.lower() != user.email.lower()
+            or release.beneficiary_relationship.normalized_email.lower() != user.email.lower()
         ):
             record_beneficiary_audit(
                 AuditEvent.EventType.SECURITY_ALERT,
@@ -598,7 +586,7 @@ class BeneficiaryReleaseVerifyIdentityAPIView(generics.GenericAPIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        relationship = WillBeneficiary.objects.select_for_update().get(pk=release.allocation.beneficiary_id)
+        relationship = WillBeneficiary.objects.select_for_update().get(pk=release.beneficiary_relationship.pk)
         if relationship.identity_verification_status == WillBeneficiary.IdentityVerificationStatus.VERIFIED:
             return Response({'data': {'verified': True}, 'message': 'Beneficiary identity already verified.'})
 
@@ -653,7 +641,7 @@ class BeneficiaryReleaseRegistrationAPIView(generics.GenericAPIView):
         input_serializer.is_valid(raise_exception=True)
         data = input_serializer.validated_data
         release = get_valid_beneficiary_release(data['token'], lock=True)
-        if not release or release.allocation.beneficiary.normalized_email.lower() != data['email'].strip().lower():
+        if not release or release.beneficiary_relationship.normalized_email.lower() != data['email'].strip().lower():
             record_beneficiary_audit(
                 AuditEvent.EventType.SECURITY_ALERT,
                 request=request,
@@ -689,7 +677,7 @@ class BeneficiaryReleaseRegistrationAPIView(generics.GenericAPIView):
         send_email_verification(user)
         return Response(
             {'data': {'email': user.email, 'account_status': user.account_status},
-             'message': 'Account created. Verify your email, then sign in and claim your authorized allocation.'},
+             'message': 'Account created. Verify your email, then sign in and claim your authorized will entries.'},
             status=status.HTTP_201_CREATED,
         )
 
@@ -710,7 +698,7 @@ class BeneficiaryReleaseClaimAPIView(generics.GenericAPIView):
             not release
             or user.account_status != User.AccountStatus.ACTIVE
             or not user.email_verified
-            or release.allocation.beneficiary.normalized_email.lower() != user.email.lower()
+            or release.beneficiary_relationship.normalized_email.lower() != user.email.lower()
         ):
             record_beneficiary_audit(
                 AuditEvent.EventType.SECURITY_ALERT,
@@ -723,7 +711,7 @@ class BeneficiaryReleaseClaimAPIView(generics.GenericAPIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        relationship = WillBeneficiary.objects.select_for_update().get(pk=release.allocation.beneficiary_id)
+        relationship = WillBeneficiary.objects.select_for_update().get(pk=release.beneficiary_relationship.pk)
         if relationship.beneficiary_user_id not in (None, user.pk) or relationship.status in (
             WillBeneficiary.Status.DECLINED,
             WillBeneficiary.Status.REVOKED,
@@ -767,7 +755,7 @@ class BeneficiaryReleaseClaimAPIView(generics.GenericAPIView):
             actor=user,
             details={'event': 'beneficiary_release_claimed', 'release_id': release.pk, 'relationship_id': relationship.pk},
         )
-        return Response({'data': {'claimed': True}, 'message': 'Release claimed. Your authorized allocation is available in your account.'})
+        return Response({'data': {'claimed': True}, 'message': 'Release claimed. Your authorized will entries are available in your account.'})
 
 
 class MyBeneficiaryAllocationQueryMixin:
@@ -810,6 +798,144 @@ class MyBeneficiaryAllocationsAPIView(MyBeneficiaryAllocationQueryMixin, generic
         allocations = list(self.get_queryset())
         self.mark_first_accesses(allocations, request)
         return Response({'data': self.get_serializer(allocations, many=True).data})
+
+
+class MyBeneficiaryWillContentAPIView(generics.GenericAPIView):
+    permission_classes = (IsAuthenticated, IsActiveAccount)
+
+    def get(self, request, *args, **kwargs):
+        if (
+            not request.user.email_verified
+            or request.user.account_status != User.AccountStatus.ACTIVE
+        ):
+            return Response(
+                {'error': {'code': 'BENEFICIARY_IDENTITY_REQUIRED', 'message': 'Verify your account email before viewing will entries.'}},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        identity_pending = BeneficiaryRelease.objects.filter(
+            beneficiary__beneficiary_user=request.user,
+            beneficiary__normalized_email__iexact=request.user.email,
+            beneficiary__status=WillBeneficiary.Status.ACTIVE,
+            beneficiary__identity_verification_status=WillBeneficiary.IdentityVerificationStatus.PENDING,
+            beneficiary__will_entry_review_status=WillBeneficiary.WillEntryReviewStatus.VERIFIED,
+            beneficiary__will_entry_reviewed_case=F('case'),
+            beneficiary__will_entry_reviewed_by_id=F('case__assigned_lawyer_id'),
+            status__in=[BeneficiaryRelease.Status.AUTHORIZED, BeneficiaryRelease.Status.ACKNOWLEDGED],
+            case__case_type=VerificationCase.CaseType.POST_DEATH_VERIFY,
+            case__status=VerificationCase.Status.APPROVED,
+        ).exists()
+        if identity_pending:
+            return Response(
+                {'error': {'code': 'BENEFICIARY_IDENTITY_REQUIRED', 'message': 'Complete beneficiary identity verification before viewing your will entries.'}},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        releases = BeneficiaryRelease.objects.filter(
+            beneficiary__beneficiary_user=request.user,
+            beneficiary__normalized_email__iexact=request.user.email,
+            beneficiary__status=WillBeneficiary.Status.ACTIVE,
+            beneficiary__identity_verification_status=WillBeneficiary.IdentityVerificationStatus.VERIFIED,
+            beneficiary__will_entry_review_status=WillBeneficiary.WillEntryReviewStatus.VERIFIED,
+            beneficiary__will_entry_reviewed_case=F('case'),
+            status__in=[BeneficiaryRelease.Status.AUTHORIZED, BeneficiaryRelease.Status.ACKNOWLEDGED],
+            case__case_type=VerificationCase.CaseType.POST_DEATH_VERIFY,
+            case__status=VerificationCase.Status.APPROVED,
+        ).select_related('beneficiary__will', 'case', 'beneficiary__beneficiary_user')
+
+        from apps.verification.services import get_beneficiary_will_entries
+        from apps.workflow.blockchain import (
+            WorkflowConfigurationError,
+            WorkflowUnavailable,
+            verify_release_on_chain,
+        )
+        from apps.workflow.models import BeneficiaryReleaseWorkflow, CaseWorkflow
+        from apps.workflow.services import _entry_scope_hash
+
+        results = []
+        for release in releases:
+            relationship = release.beneficiary
+            try:
+                release_workflow = release.blockchain_workflow
+                release_workflow.case.blockchain_workflow
+            except (BeneficiaryReleaseWorkflow.DoesNotExist, CaseWorkflow.DoesNotExist):
+                record_beneficiary_audit(
+                    AuditEvent.EventType.SECURITY_ALERT,
+                    request=request,
+                    actor=request.user,
+                    details={
+                        'event': 'beneficiary_will_content_access_blocked',
+                        'release_id': release.pk,
+                        'relationship_id': relationship.pk,
+                        'case_id': release.case_id,
+                        'reason': 'BLOCKCHAIN_WORKFLOW_RECORD_MISSING',
+                    },
+                )
+                continue
+            try:
+                chain_authorized = verify_release_on_chain(release_workflow)
+            except (WorkflowConfigurationError, WorkflowUnavailable):
+                return Response(
+                    {'error': {
+                        'code': 'BLOCKCHAIN_VERIFICATION_UNAVAILABLE',
+                        'message': 'Will entries are unavailable because blockchain authorization cannot be verified.',
+                    }},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+            if (
+                not chain_authorized
+                or _entry_scope_hash(relationship, release_workflow.scope_salt)
+                != release_workflow.entry_scope_hash
+            ):
+                record_beneficiary_audit(
+                    AuditEvent.EventType.SECURITY_ALERT,
+                    request=request,
+                    actor=request.user,
+                    details={
+                        'event': 'beneficiary_will_content_access_blocked',
+                        'release_id': release.pk,
+                        'relationship_id': relationship.pk,
+                        'case_id': release.case_id,
+                        'reason': 'BLOCKCHAIN_RELEASE_OR_SCOPE_MISMATCH',
+                    },
+                )
+                continue
+            entries = get_beneficiary_will_entries(relationship)
+            if not entries['eligible']:
+                record_beneficiary_audit(
+                    AuditEvent.EventType.SECURITY_ALERT,
+                    request=request,
+                    actor=request.user,
+                    details={
+                        'event': 'beneficiary_will_content_access_blocked',
+                        'release_id': release.pk,
+                        'relationship_id': relationship.pk,
+                        'case_id': release.case_id,
+                    },
+                )
+                continue
+            if not release.first_accessed_at:
+                release.first_accessed_at = timezone.now()
+                release.status = BeneficiaryRelease.Status.ACKNOWLEDGED
+                release.save(update_fields=['first_accessed_at', 'status', 'updated_at'])
+            record_beneficiary_audit(
+                AuditEvent.EventType.SECURITY_ALERT,
+                request=request,
+                actor=request.user,
+                details={
+                    'event': 'beneficiary_will_content_accessed',
+                    'release_id': release.pk,
+                    'relationship_id': relationship.pk,
+                    'case_id': release.case_id,
+                },
+            )
+            results.append({
+                'release_id': release.pk,
+                'will_id': relationship.will_id,
+                'beneficiary_name': relationship.full_name,
+                'beneficiary_entries': entries['beneficiary_entries'],
+                'gifts': entries['gifts'],
+                'authorized_at': release.authorized_at,
+            })
+        return Response({'data': results})
 
 
 class MyBeneficiaryAllocationDetailAPIView(MyBeneficiaryAllocationQueryMixin, generics.RetrieveAPIView):
